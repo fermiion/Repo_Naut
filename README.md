@@ -1,6 +1,22 @@
 # RepoNaut
 
-A local Python repository index and evidence-driven repair CLI. Development preview, Python 3.12+.
+**Development preview · Python 3.12+**
+
+RepoNaut indexes Python projects, finds contradictions between small functions and their
+examples, and proposes a focused patch with a regression test. Docker verification is a separate step.
+
+For example, when the rule says orders of 100 or more qualify, RepoNaut can identify the
+single failing input and propose this change:
+
+```diff
+-    return total > 100
++    return total >= 100
+```
+
+Supported repairs cover strict versus inclusive comparisons, reversed equality checks
+and arithmetic operator substitutions in single-expression integer functions.
+General software repair and unattended publishing are outside this preview.
+
 The working tree stays untouched. The engine stores reports and proposed changes separately.
 
 ## Try it
@@ -22,6 +38,11 @@ The shop promises that orders of 100 or more qualify. Its function returns false
 RepoNaut combines three literal examples from the docstring with two existing assertions, models the comparison, proposes
 changing > to >=, and generates a unittest. No target module is imported. Check the intended
 behaviour before accepting a doctest as authoritative.
+
+When discovery lists multiple candidates, use the ID of the one you reviewed with
+`python3 -m reponaut repair PATH --candidate ID`. The list is ordered by the number
+of failing evidence locations and then the number of distinct cases. Ranking does not
+measure severity. Any change to the indexed Python snapshot invalidates old candidate IDs.
 
 Use the returned run identifier in place of RUN_ID. Preserve REPONAUT_HOME across commands.
 The default location is ~/.reponaut. Keep it outside the inspected project.
@@ -112,6 +133,7 @@ Monitor is a point-in-time read. It reports failed or pending checks and review 
 ```sh
 python3 -m unittest discover -s tests -v
 python3 -m benchmarks.synthetic
+# After uv sync --locked, use uv run python -m benchmarks.installed for indexing benchmarks.
 python3 -m benchmarks.evaluate examples/manifest.json
 python3 scripts/check_release.py
 ```
@@ -140,8 +162,7 @@ input checkout. Its manifest format is illustrated by examples/manifest.json. Bo
 pairs are authored examples. Historical repository evaluation remains outstanding.
 
 The local release preflight exits unsuccessfully if any required local prerequisite is missing.
-It does not attest remote CI, a live PR, or production readiness. In a connected development
-environment generate and review a real lock with uv lock before running uv sync --locked.
+It does not attest remote CI, a live PR, or production readiness. Use uv sync --locked to install the checked-in development dependencies.
 
 
 ## Review and release checks
