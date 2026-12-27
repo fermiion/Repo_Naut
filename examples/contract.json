@@ -1,0 +1,5 @@
+{
+  "file": "pricing.py",
+  "function": "qualifies",
+  "cases": [[50, false], [99, false], [100, true], [101, true], [150, true]]
+}

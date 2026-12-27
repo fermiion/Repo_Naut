@@ -1,0 +1,6 @@
+[
+  {"id":"price-before","source":"shop","file":"pricing.py","function":"qualifies","defect":true,"expected":"reference/pricing.py"},
+  {"id":"fee-before","source":"fees","file":"fees.py","function":"add_fee","defect":true,"expected":"reference/fees.py"},
+  {"id":"price-after","source":"reference","file":"pricing.py","function":"qualifies","defect":false},
+  {"id":"fee-after","source":"reference","file":"fees.py","function":"add_fee","defect":false}
+]
