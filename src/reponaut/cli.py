@@ -1,0 +1,291 @@
+"""Command interface and checkpointed local workflow."""
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+from . import __version__, github
+from .advisor import PROVIDERS, panel, review
+from .config import Settings
+from .index import scan
+from .lifecycle import validate
+from .repair import contract, propose, ranked
+from .reviewer import inspect_patch
+from .runner import verify
+from .store import Record, Store, encode
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="reponaut", description="RepoNaut | Python repository intelligence and repair"
+    )
+    p.add_argument("--version", action="version", version=f"RepoNaut {__version__}")
+    p.add_argument("--config", type=Path, help="explicit operator TOML settings")
+    p.add_argument("--verbose", action="store_true", help="emit JSON workflow events to stderr")
+    p.add_argument("--home", help="external state directory")
+    p.add_argument("--json", action="store_true", help="compact machine-readable report")
+    sub = p.add_subparsers(dest="command")
+    sub.add_parser("usage", help="aggregate reported token counts for accepted model responses")
+    sub.add_parser("version", help="print version")
+    for name, help_text in [
+        ("analyze", "index Python files and dependencies"),
+        ("discover", "rank unverified correctness findings"),
+        ("search", "search indexed symbols"),
+        ("repair", "prepare a contract-based patch"),
+        ("run", "prepare and verify a patch in Docker"),
+    ]:
+        cmd = sub.add_parser(name, help=help_text)
+        cmd.add_argument("repo", type=Path)
+        if name == "search":
+            cmd.add_argument("query")
+        if name in ("repair", "run"):
+            source = cmd.add_mutually_exclusive_group()
+            source.add_argument("--candidate", help="snapshot-bound ID from discover")
+            source.add_argument(
+                "--contract", type=Path, help="default: infer from literal examples and tests"
+            )
+            cmd.add_argument("--provider", choices=sorted(PROVIDERS))
+            cmd.add_argument("--model")
+            cmd.add_argument(
+                "--panel", action="store_true", help="request three separate advisory reviews"
+            )
+            cmd.add_argument("--image", help="preloaded Python image pinned by digest")
+            if name == "run":
+                cmd.add_argument("--mode", choices=["autonomous"], default="autonomous")
+    for name in ["report", "resume", "audit", "stage", "contribute", "patch"]:
+        cmd = sub.add_parser(name)
+        if name != "audit":
+            cmd.add_argument("run")
+        if name == "audit":
+            cmd.add_argument(
+                "--anchor", help="require this previously saved event hash in the chain"
+            )
+        if name == "resume":
+            cmd.add_argument("--image", required=True)
+        if name in ("stage", "contribute"):
+            cmd.add_argument("--github", required=True)
+            cmd.add_argument("--branch", required=True)
+    cmd = sub.add_parser("publish", help="explicitly authorize one reviewed remote action")
+    cmd.add_argument("--approve", required=True)
+    cmd = sub.add_parser("monitor", help="read current PR checks and reviews")
+    cmd.add_argument("github")
+    cmd.add_argument("number", type=int)
+    return p
+
+
+def blobs(files: dict[str, bytes]) -> dict[str, str]:
+    return {
+        path: hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
+        for path, data in files.items()
+    }
+
+
+def workflow(
+    args: argparse.Namespace, store: Store, root: Path, previous: Record | None = None
+) -> Record:
+    start = time.monotonic()
+    run = uuid.uuid4().hex[:16]
+    result: Record = {"run": run, "root": str(root), "state": "STARTED", "operation": args.command}
+    if previous:
+        result["parent"] = previous["run"]
+        result["spec"] = previous["spec"]
+        if "contract_source" in previous:
+            result["contract_source"] = previous["contract_source"]
+            result["failing_sources"] = previous.get("failing_sources", [])
+
+    current: str | None = None
+
+    def save(stage: str) -> None:
+        nonlocal current
+        validate(current, stage)
+        current = stage
+        result["elapsed_seconds"] = round(time.monotonic() - start, 4)
+        store.record(run, stage, dict(result, checkpoint=stage))
+        result["checkpoint"] = stage
+        if args.verbose:
+            print(
+                json.dumps({"run": run, "stage": stage, "seconds": result["elapsed_seconds"]}),
+                file=sys.stderr,
+            )
+
+    try:
+        if args.command in ("repair", "run") and args.contract:
+            if not args.contract.is_file():
+                raise ValueError("Expected a regular contract file")
+            with args.contract.open("rb") as stream:
+                result["spec"] = contract(stream.read(32769))
+        save("STARTED")
+        report, files = scan(root, store)
+        if previous and (
+            report["snapshot"] != previous.get("snapshot") or report["base"] != previous["base"]
+        ):
+            raise ValueError("Changed snapshot. Start a new run.")
+        result.update(snapshot=report["snapshot"], base=report["base"], state="INDEXED")
+        result["policies"] = report["policies"]
+        if previous and result["policies"] != previous.get("policies", []):
+            raise ValueError("Changed contribution guidance. Start a new run.")
+        if args.command in ("analyze", "discover"):
+            result.update(report)
+            if args.command == "discover":
+                result["contract_candidates"] = ranked(files, report["snapshot"])
+                result["state"] = (
+                    "SUSPECTED"
+                    if report["findings"] or result["contract_candidates"]
+                    else "NO_SUPPORTED_FINDINGS"
+                )
+        else:
+            if "spec" not in result:
+                candidates = ranked(files, report["snapshot"])
+                if getattr(args, "candidate", None):
+                    candidates = [c for c in candidates if c["id"] == args.candidate]
+                    if not candidates:
+                        raise ValueError("Unknown or stale candidate. Run discover again.")
+                if not candidates:
+                    result.update(state="NO_SUPPORTED_FINDINGS")
+                    save(result["state"])
+                    return result
+                if len(candidates) > 1:
+                    raise ValueError(
+                        "Multiple candidates. Select one using --candidate or --contract"
+                    )
+                result["candidate_id"] = candidates[0]["id"]
+                result["spec"] = candidates[0]["spec"]
+                result["contract_source"] = candidates[0]["sources"]
+                result["failing_sources"] = candidates[0]["failing_sources"]
+            save("INDEXED")
+            spec = result["spec"]
+            proposal, changes = propose(files, spec)
+            result.update(proposal)
+            if changes:
+                result["structural_review"] = inspect_patch(files, changes, spec, proposal)
+                result.update(
+                    source_hashes=blobs(files),
+                    patched_hashes=blobs({**files, **changes}),
+                    artifacts={"patch": store.put(result["diff"].encode())},
+                )
+                if args.command in ("run", "resume") or args.image:
+                    save("PATCH_GENERATED")
+                if getattr(args, "provider", None):
+                    advisor = panel if args.panel else review
+                    result["advice"] = advisor(result, args.provider, args.model, store)
+                    if result["advice"]["verdict"] == "unsure":
+                        result.update(
+                            state="INCONCLUSIVE",
+                            reason="Advisory review requested human investigation",
+                        )
+                        save("INCONCLUSIVE")
+                        return result
+                if args.command in ("run", "resume") or args.image:
+                    if report["parse_errors"] or report["skipped"]:
+                        raise ValueError("Incomplete Python snapshot")
+                    result["artifacts"].update({k: store.put(v) for k, v in changes.items()})
+                    result["image"] = args.image
+                    verify(files, changes, args.image, result, save, args.settings)
+        if current != result["state"]:
+            save(result["state"])
+        return result
+    except (ValueError, OSError, SyntaxError, KeyboardInterrupt, RecursionError) as exc:
+        result.update(
+            state="CANCELLED" if isinstance(exc, KeyboardInterrupt) else "BLOCKED",
+            reason=str(exc) if not isinstance(exc, SyntaxError) else "Cannot parse target",
+        )
+        save(result["state"])
+        return result
+
+
+def dispatch(args: argparse.Namespace) -> Record | str:
+    cmd = args.command
+    root = args.repo.resolve(strict=True) if hasattr(args, "repo") else None
+    settings = args.settings = Settings.load(args.config)
+    if cmd in ("repair", "run", "resume"):
+        if cmd == "run":
+            args.image = args.image or settings.image
+        if cmd != "resume":
+            if args.panel and not args.provider:
+                raise ValueError("--panel requires explicit --provider")
+            args.model = args.model or settings.model
+    store = Store(args.home or settings.home, root)
+    try:
+        if cmd == "search":
+            rows = store.db.execute(
+                "SELECT path,name,kind,line FROM symbols WHERE root=? AND symbols MATCH ? LIMIT 100",
+                (str(root), '"' + args.query.replace('"', '""') + '"'),
+            )
+            return {"matches": [dict(zip(("path", "name", "kind", "line"), r)) for r in rows]}
+        if cmd == "usage":
+            return {"usage": store.usage()}
+        if cmd == "audit":
+            history = store.audit()
+            if args.anchor and args.anchor not in {item["hash"] for item in history["events"]}:
+                raise ValueError("Previously recorded audit head missing")
+            return history
+        if cmd == "publish":
+            return github.publish(store, args.approve)
+        if cmd == "monitor":
+            status = github.monitor(args.github, args.number)
+            status["run"] = uuid.uuid4().hex[:16]
+            store.record(status["run"], "MONITORED", status)
+            return status
+        if cmd in ("report", "patch", "stage", "contribute", "resume"):
+            prior = store.latest(args.run)
+            if cmd == "report":
+                return prior
+            if cmd == "patch":
+                if "patch" not in prior:
+                    raise ValueError("Run has no patch")
+                return store.get(prior["patch"]).decode()
+            if cmd == "stage":
+                return github.stage(store, prior, args.github, args.branch)
+            if cmd == "contribute":
+                return github.prepare(store, prior, args.github, args.branch)
+            if prior.get("advice", {}).get("verdict") == "unsure":
+                raise ValueError("Advisory disagreement requires a new reviewed run")
+            if "spec" not in prior or "snapshot" not in prior:
+                raise ValueError("No repair checkpoint")
+            root = Path(prior["root"]).resolve(strict=True)
+            if store.home.is_relative_to(root):
+                raise ValueError("Unsafe state location")
+            return workflow(args, store, root, prior)
+        if root is None:
+            raise ValueError("Repository path required")
+        return workflow(args, store, root)
+    finally:
+        store.db.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = parser()
+    args = p.parse_args(argv)
+    if not args.command:
+        p.print_help()
+        return 0
+    if args.command == "version":
+        print(f"RepoNaut {__version__}")
+        return 0
+    try:
+        output = dispatch(args)
+        if isinstance(output, str):
+            sys.stdout.buffer.write(output.encode())
+            return 0
+        if args.json:
+            print(encode(output).decode())
+        else:
+            print(json.dumps(output, indent=2, sort_keys=True))
+        return 1 if output.get("state") in ("BLOCKED", "CANCELLED", "INCONCLUSIVE") else 0
+    except (
+        subprocess.SubprocessError,
+        OSError,
+        ValueError,
+        sqlite3.Error,
+        RecursionError,
+        KeyError,
+        TypeError,
+    ) as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 2
