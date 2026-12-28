@@ -14,7 +14,7 @@ single failing input and propose this change:
 ```
 
 Supported repairs cover strict versus inclusive comparisons, reversed equality checks
-and arithmetic operator substitutions in single-expression integer functions.
+and a single arithmetic operator substitution in bounded integer functions.
 General software repair and unattended publishing are outside this preview.
 
 The working tree stays untouched. The engine stores reports and proposed changes separately.
@@ -32,6 +32,7 @@ python3 -m reponaut discover examples/shop
 python3 -m reponaut repair examples/shop
 python3 -m reponaut repair examples/fees
 python3 -m reponaut repair examples/parcel
+python3 -m reponaut repair examples/cart
 ```
 
 The shop promises that orders of 100 or more qualify. Its function returns false at exactly 100.
@@ -173,8 +174,7 @@ The structural reviewer checks the allowed operator change and the generated reg
 These checks do not establish correctness outside the supplied examples.
 
 Use --panel alongside an explicit --provider and --model to request three separate model
-assessments for cause, repair and test coverage. This can increase charges. The same model
-performs each role. An unsure result stops the workflow. Model output never authorizes writes.
+assessments for cause, repair and test coverage. This can increase charges. Set cause_model, repair_model and tests_model in the operator TOML file to override the default model by role. An unsure result stops the workflow. Model output never authorizes writes.
 Contribution previews compare selected remote guidance files against the inspected snapshot
 and reject several explicit bans on automated submissions. Review all policies manually.
 
@@ -182,7 +182,27 @@ Store the head from the audit command independently. Running audit --anchor HEAD
 requires that event to remain in the chain, allowing subsequent appends.
 
 Run python3 scripts/check_install.py for an offline installation, patch application and fixture
-test in a temporary environment. Only the three authored samples are executed by this script.
+test in a temporary environment. Only the four authored samples are executed by this script.
 For release preflight set REPONAUT_IMAGE to a locally available pinned Python image.
 The live Docker tests remain separate from the offline fixtures.
-# Repo_Naut
+
+
+## Extended workflows
+
+- The cart example models up to eight local integer assignments and a return statement.
+  Supported operators include addition, subtraction, multiplication, floor division and remainder.
+  The search changes a single token and rejects multiple equally good corrections. Inspect
+  the before and after variable traces in the local report. Traces stay out of model requests.
+- Use the TOML setting daily_requests to limit attempts per UTC day and state directory
+  (default 30, zero disables requests). Retries count, cache hits do not. This is a request
+  limit. Actual fees depend on the provider.
+- Set REPONAUT_IMAGE to the pinned Python image and run `reponaut check-sandbox` to exercise
+  Linux cgroup v2, resource limits, restricted privileges, read-only storage and network isolation.
+  This diagnostic is separate from the repair command and cannot certify a hostile workload.
+- For an existing direct fork, stage against the fork after syncing it to the upstream base.
+  Use `contribute RUN_ID --github OWNER/UPSTREAM --fork USER/FORK --branch reponaut/NAME`.
+  Review the source and destination IDs before authorizing. No fork is created automatically.
+- Monitor accepts `--polls 5` for up to five checks spaced 30 seconds apart. It stops on
+  a head change or any outcome other than WAITING. It never edits a branch.
+- RN005 flags potential first-iteration wraparound in zero-based enumerate comparisons.
+  See the [historical evaluation](docs/evaluation.md) for the missed defects and limitations.

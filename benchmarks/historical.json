@@ -1,0 +1,17 @@
+[
+  [
+    "683856c3b7a381403b0ad33df89516b3b0dcd67a",
+    "bit_manipulation/binary_count_trailing_zeros.py",
+    "d3103df8482f99f7afb2875fa029e2a6bf4ac13f"
+  ],
+  [
+    "b0e607a1b27c480cbb694be63282ab765811a490",
+    "sorts/wiggle_sort.py",
+    "13bc3ce9606f0256d43e1793f7ac5de69a9712a9"
+  ],
+  [
+    "3ecad36f92d26676cc73276553cd99763b025b33",
+    "bit_manipulation/missing_number.py",
+    "92502a778ace5a24e1fc746d9dd3de54ad3cb33b"
+  ]
+]
