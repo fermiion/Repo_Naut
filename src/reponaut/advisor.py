@@ -47,7 +47,13 @@ def panel(result: Record, provider: str, model: str, store: Store) -> Record:
 
 
 def review(
-    result: Record, provider: str, model: str, store: Store, role: str | None = None
+    result: Record,
+    provider: str,
+    model: str,
+    store: Store,
+    role: str | None = None,
+    *,
+    fresh: bool = False,
 ) -> Record:
     if not model or len(model) > 128:
         raise ValueError("Specify --model for advisory review")
@@ -87,7 +93,7 @@ def review(
         raise ValueError("Review budget exceeded")
     key = "review-" + digest(url.encode() + raw)
     cached = store.db.execute("SELECT data FROM cache WHERE key=?", (key,)).fetchone()
-    if cached:
+    if cached and not fresh:
         saved: Record = json.loads(cached[0])
         return saved
     request = urllib.request.Request(url, raw, headers)

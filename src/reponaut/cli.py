@@ -16,6 +16,7 @@ from .config import Settings
 from .index import scan
 from .isolation import probe
 from .lifecycle import validate
+from .management import manage, register, shorthand
 from .repair import contract, propose, ranked
 from .reviewer import inspect_patch
 from .runner import verify
@@ -32,6 +33,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--home", help="external state directory")
     p.add_argument("--json", action="store_true", help="compact machine-readable report")
     sub = p.add_subparsers(dest="command")
+    register(sub)
     sub.add_parser("usage", help="aggregate reported token counts for accepted model responses")
     sub.add_parser("version", help="print version")
     sandbox = sub.add_parser("check-sandbox", help="probe Docker restrictions using a fixed test")
@@ -61,7 +63,7 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--image", help="preloaded Python image pinned by digest")
             if name == "run":
                 cmd.add_argument("--mode", choices=["autonomous"], default="autonomous")
-    for name in ["report", "resume", "audit", "stage", "contribute", "patch"]:
+    for name in ["report", "resume", "verify", "audit", "stage", "contribute", "patch"]:
         cmd = sub.add_parser(name)
         if name != "audit":
             cmd.add_argument("run")
@@ -69,8 +71,8 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument(
                 "--anchor", help="require this previously saved event hash in the chain"
             )
-        if name == "resume":
-            cmd.add_argument("--image", required=True)
+        if name in ("resume", "verify"):
+            cmd.add_argument("--image")
         if name == "contribute":
             cmd.add_argument("--fork", help="existing direct fork holding the verified branch")
         if name in ("stage", "contribute"):
@@ -113,12 +115,12 @@ def workflow(
 
     current: str | None = None
 
-    def save(stage: str) -> None:
+    def save(stage: str, *, finished: bool = False) -> None:
         nonlocal current
         validate(current, stage)
-        current = stage
         result["elapsed_seconds"] = round(time.monotonic() - start, 4)
-        store.record(run, stage, dict(result, checkpoint=stage))
+        store.record(run, stage, dict(result, checkpoint=stage), finished=finished)
+        current = stage
         result["checkpoint"] = stage
         if args.verbose:
             print(
@@ -134,6 +136,8 @@ def workflow(
                 result["spec"] = contract(stream.read(32769))
         save("STARTED")
         report, files = scan(root, store)
+        if store.cancel_requested(run):
+            raise KeyboardInterrupt("Cancelled by operator")
         if previous and (
             report["snapshot"] != previous.get("snapshot") or report["base"] != previous["base"]
         ):
@@ -160,16 +164,18 @@ def workflow(
                         raise ValueError("Unknown or stale candidate. Run discover again.")
                 if not candidates:
                     result.update(state="NO_SUPPORTED_FINDINGS")
-                    save(result["state"])
+                    save(result["state"], finished=True)
                     return result
-                if len(candidates) > 1:
+                if len(candidates) > 1 and args.command != "run":
                     raise ValueError(
                         "Multiple candidates. Select one using --candidate or --contract"
                     )
+                result["ranked_ids"] = [item["id"] for item in candidates]
                 result["candidate_id"] = candidates[0]["id"]
                 result["spec"] = candidates[0]["spec"]
                 result["contract_source"] = candidates[0]["sources"]
                 result["failing_sources"] = candidates[0]["failing_sources"]
+            result["image"] = args.image
             save("INDEXED")
             spec = result["spec"]
             proposal, changes = propose(files, spec)
@@ -187,7 +193,7 @@ def workflow(
                     patched_hashes=blobs({**files, **changes}),
                     artifacts={"patch": store.put(result["diff"].encode())},
                 )
-                if args.command in ("run", "resume") or args.image:
+                if args.command in ("run", "resume", "verify") or args.image:
                     save("PATCH_GENERATED")
                 if getattr(args, "provider", None):
                     advisor = panel if args.panel else review
@@ -198,23 +204,23 @@ def workflow(
                             state="INCONCLUSIVE",
                             reason="Advisory review requested human investigation",
                         )
-                        save("INCONCLUSIVE")
+                        save("INCONCLUSIVE", finished=True)
                         return result
-                if args.command in ("run", "resume") or args.image:
+                if args.command in ("run", "resume", "verify") or args.image:
                     if report["parse_errors"] or report["skipped"]:
                         raise ValueError("Incomplete Python snapshot")
                     result["artifacts"].update({k: store.put(v) for k, v in changes.items()})
                     result["image"] = args.image
                     verify(files, changes, args.image, result, save, args.settings)
         if current != result["state"]:
-            save(result["state"])
+            save(result["state"], finished=True)
         return result
     except (ValueError, OSError, SyntaxError, KeyboardInterrupt, RecursionError) as exc:
         result.update(
             state="CANCELLED" if isinstance(exc, KeyboardInterrupt) else "BLOCKED",
             reason=str(exc) if not isinstance(exc, SyntaxError) else "Cannot parse target",
         )
-        save(result["state"])
+        save(result["state"], finished=True)
         return result
 
 
@@ -222,7 +228,7 @@ def dispatch(args: argparse.Namespace) -> Record | str:
     cmd = args.command
     root = args.repo.resolve(strict=True) if hasattr(args, "repo") else None
     settings = args.settings = Settings.load(args.config)
-    if cmd == "check-sandbox":
+    if cmd in {"check-sandbox", "sandbox"}:
         return probe(args.image or settings.image or "")
     if cmd in ("repair", "run", "resume"):
         if cmd == "run":
@@ -233,6 +239,8 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             args.model = args.model or settings.model
     store = Store(args.home or settings.home, root, settings)
     try:
+        if cmd in {"init", "doctor", "config", "cache", "models", "defects", "status", "cancel"}:
+            return manage(args, store)
         if cmd == "search":
             rows = store.db.execute(
                 "SELECT path,name,kind,line FROM symbols WHERE root=? AND symbols MATCH ? LIMIT 100",
@@ -263,7 +271,7 @@ def dispatch(args: argparse.Namespace) -> Record | str:
                 if status["status"] != "WAITING" or attempt + 1 == args.polls:
                     return status
             raise ValueError("Invalid poll count")
-        if cmd in ("report", "patch", "stage", "contribute", "resume"):
+        if cmd in ("report", "patch", "stage", "contribute", "resume", "verify"):
             prior = store.latest(args.run)
             if cmd == "report":
                 return prior
@@ -279,6 +287,9 @@ def dispatch(args: argparse.Namespace) -> Record | str:
                 raise ValueError("Advisory disagreement requires a new reviewed run")
             if "spec" not in prior or "snapshot" not in prior:
                 raise ValueError("No repair checkpoint")
+            args.image = args.image or settings.image or prior.get("image")
+            if not args.image:
+                raise ValueError("Verification requires --image or REPONAUT_IMAGE")
             root = Path(prior["root"]).resolve(strict=True)
             if store.home.is_relative_to(root):
                 raise ValueError("Unsafe state location")
@@ -292,7 +303,7 @@ def dispatch(args: argparse.Namespace) -> Record | str:
 
 def main(argv: list[str] | None = None) -> int:
     p = parser()
-    args = p.parse_args(argv)
+    args = p.parse_args(shorthand(sys.argv[1:] if argv is None else argv))
     if not args.command:
         p.print_help()
         return 0

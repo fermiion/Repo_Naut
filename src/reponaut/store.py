@@ -39,6 +39,9 @@ class Store:
         CREATE TRIGGER IF NOT EXISTS permanent BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'immutable'); END;
         CREATE TABLE IF NOT EXISTS attempts(day TEXT PRIMARY KEY, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS usage(provider TEXT,model TEXT,created INTEGER,input_tokens INTEGER,output_tokens INTEGER);
+        CREATE TABLE IF NOT EXISTS discoveries(run TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS active(run TEXT PRIMARY KEY, cancelled INTEGER DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS run_events ON events(run, id);
         CREATE TABLE IF NOT EXISTS used(token TEXT PRIMARY KEY);
         """)
 
@@ -71,10 +74,29 @@ class Store:
             raise ValueError("Artifact integrity failure")
         return data
 
-    def record(self, run: str, state: str, payload: Record) -> None:
+    def cancel(self, run: str) -> None:
+        with self.db:
+            changed = self.db.execute("UPDATE active SET cancelled=1 WHERE run=?", (run,))
+            if changed.rowcount != 1:
+                raise ValueError("No pending workflow for this run")
+
+    def cancel_requested(self, run: str) -> bool:
+        return bool(
+            self.db.execute("SELECT 1 FROM active WHERE run=? AND cancelled=1", (run,)).fetchone()
+        )
+
+    def record(self, run: str, state: str, payload: Record, *, finished: bool = False) -> None:
         ref = self.put(encode(payload))
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if state == "STARTED":
+                self.db.execute("INSERT INTO active(run) VALUES (?)", (run,))
+            if state != "CANCELLED" and self.cancel_requested(run):
+                raise KeyboardInterrupt("Cancelled by operator")
+            if finished:
+                self.db.execute("DELETE FROM active WHERE run=?", (run,))
+                if "contract_candidates" in payload:
+                    self.db.execute("INSERT INTO discoveries VALUES (?)", (run,))
             row = self.db.execute("SELECT hash FROM events ORDER BY id DESC LIMIT 1").fetchone()
             body = encode(
                 {
