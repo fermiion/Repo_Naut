@@ -18,6 +18,7 @@ from .isolation import probe
 from .lifecycle import validate
 from .management import manage, register, shorthand
 from .repair import contract, propose, ranked
+from .reporting import render
 from .reviewer import inspect_patch
 from .runner import verify
 from .store import Record, Store, encode
@@ -68,6 +69,8 @@ def parser() -> argparse.ArgumentParser:
         cmd = sub.add_parser(name)
         if name != "audit":
             cmd.add_argument("run")
+        if name == "report":
+            cmd.add_argument("--markdown", action="store_true")
         if name == "audit":
             cmd.add_argument(
                 "--anchor", help="require this previously saved event hash in the chain"
@@ -311,6 +314,8 @@ def dispatch(args: argparse.Namespace) -> Record | str:
                     return status
             raise ValueError("Invalid poll count")
         if cmd in ("report", "patch", "stage", "contribute", "resume", "verify"):
+            if cmd == "report" and args.markdown:
+                return render(store, args.run)
             prior = store.latest(args.run)
             if cmd == "report":
                 return prior

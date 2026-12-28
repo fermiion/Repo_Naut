@@ -113,3 +113,22 @@ class Controls(unittest.TestCase):
         self.assertEqual(json.loads(stream.getvalue())["operation"], "run")
         with patch.object(cli, "probe", return_value={"state": "checked"}):
             self.assertEqual(self.call("sandbox", "check", "--image", "x")["state"], "checked")
+
+    def test_report(self):
+        result = self.call("repair", self.target)
+        report = self.call("report", result["run"], "--markdown")
+        self.assertIn("| 100 | True | False | True |", report)
+        self.assertIn(result["patch"], report)
+        self.assertEqual(report, self.call("report", result["run"], "--markdown"))
+        scan = self.call("discover", self.target)
+        self.assertIn("Repair candidates 1", self.call("report", scan["run"], "--markdown"))
+
+    def test_policy_precedes_source_loading(self):
+        from reponaut.policy import PREFLIGHT
+
+        compile(PREFLIGHT + runner.BOOT, "worker", "exec")
+        self.assertIn("WorkerPolicy('test_limits').test_limits()", PREFLIGHT)
+        with patch("shutil.which", return_value="docker"), patch("subprocess.Popen") as child:
+            with self.assertRaisesRegex(ValueError, "pinned"):
+                runner.execute({}, "test*.py", "-bad@sha256:" + "a" * 64)
+            child.assert_not_called()

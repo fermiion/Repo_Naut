@@ -13,6 +13,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 
 from .config import Settings
+from .policy import PREFLIGHT
 from .store import Record, encode
 
 DEFAULTS = Settings()
@@ -36,7 +37,7 @@ sys.exit(0 if result.testsRun and result.wasSuccessful() and not result.skipped 
 def execute(files: dict[str, bytes], pattern: str, image: str) -> Record:
     limits = LIMITS.get()
     docker = shutil.which("docker")
-    if not docker or not re.fullmatch(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}", image or ""):
+    if not docker or not re.fullmatch(r"[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}", image or ""):
         raise ValueError("Requires Docker and a preloaded digest-pinned Python image")
     name = "reponaut-" + uuid.uuid4().hex
     cmd = [
@@ -64,7 +65,7 @@ def execute(files: dict[str, bytes], pattern: str, image: str) -> Record:
         image,
         "-ISB",
         "-c",
-        BOOT,
+        PREFLIGHT + BOOT,
         pattern,
     ]
     payload = encode({k: base64.b64encode(v).decode() for k, v in files.items()})
@@ -99,6 +100,8 @@ def execute(files: dict[str, bytes], pattern: str, image: str) -> Record:
                 subprocess.run(
                     [docker, "rm", "-f", name], timeout=10, capture_output=True, check=False
                 )
+        if proc.returncode == 78:
+            raise ValueError("Worker isolation policy failed before test discovery")
         if len(log) > limits.max_output or proc.returncode not in (0, 1):
             raise ValueError(f"Worker failed or output exceeded limit (exit {proc.returncode})")
         text = log.decode(errors="replace")

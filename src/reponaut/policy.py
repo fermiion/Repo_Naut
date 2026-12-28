@@ -1,0 +1,37 @@
+"""Fixed diagnostic shared by the worker entry point and explicit sandbox test."""
+
+POLICY = """
+import os, socket, unittest
+from pathlib import Path
+class WorkerPolicy(unittest.TestCase):
+    def test_limits(self):
+        self.assertEqual(os.getuid(),65534)
+        self.assertFalse(Path('/var/run/docker.sock').exists())
+        self.assertTrue(os.statvfs('/').f_flag & os.ST_RDONLY)
+        self.assertTrue(os.statvfs('/tmp').f_flag & os.ST_NOEXEC)
+        self.assertEqual({name for _,name in socket.if_nameindex()}, {'lo'})
+        status = dict(line.split(':',1) for line in Path('/proc/self/status').read_text().splitlines() if ':' in line)
+        self.assertEqual(int(status['CapEff'],16),0)
+        self.assertEqual(int(status['NoNewPrivs']),1)
+        self.assertEqual(int(status['Seccomp']),2)
+        control = Path('/sys/fs/cgroup')
+        self.assertLessEqual(int((control/'memory.max').read_text()),512*1024*1024)
+        self.assertLessEqual(int((control/'pids.max').read_text()),64)
+        quota, period = (control/'cpu.max').read_text().split()
+        self.assertLessEqual(int(quota),int(period))
+        self.assertFalse(set(os.environ).intersection({'GH_TOKEN','GITHUB_TOKEN','OPENAI_API_KEY','AWS_SECRET_ACCESS_KEY'}))
+
+"""
+
+
+PREFLIGHT = (
+    POLICY
+    + """
+try:
+    WorkerPolicy('test_limits').test_limits()
+except Exception as error:
+    raise SystemExit(78) from error
+"""
+)
+
+PROBE = (POLICY.rstrip() + "\n        print('WORKER_POLICY_OK')\n").encode()
