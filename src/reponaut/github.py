@@ -261,12 +261,19 @@ def preview(result: Record, repo: str, branch: str, fork: str | None = None) -> 
     }
 
 
+def pending(store: Store, result: Record, plan: Record) -> str:
+    approval = store.put(encode(plan))
+    payload = dict(result, authorization_scope=plan["action"], preview=approval)
+    store.record(result["run"], "AWAITING_APPROVAL", payload)
+    return approval
+
+
 def prepare(
     store: Store, result: Record, repo: str, branch: str, fork: str | None = None
 ) -> Record:
     plan = preview(result, repo, branch, fork)
     plan.update(expires=int(time.time()) + 600, run=result["run"])
-    return {"plan": plan, "approval": store.put(encode(plan)), "diff": result["diff"]}
+    return {"plan": plan, "approval": pending(store, result, plan), "diff": result["diff"]}
 
 
 def fork_plan(result: Record, repo: str, destination: str) -> Record:
@@ -311,7 +318,7 @@ def fork_plan(result: Record, repo: str, destination: str) -> Record:
 def prepare_fork(store: Store, result: Record, repo: str, destination: str) -> Record:
     plan = fork_plan(result, repo, destination)
     plan.update(expires=int(time.time()) + 600, run=result["run"])
-    return {"plan": plan, "approval": store.put(encode(plan)), "diff": result["diff"]}
+    return {"plan": plan, "approval": pending(store, result, plan), "diff": result["diff"]}
 
 
 def revoke(store: Store, approval: str) -> Record:
@@ -421,7 +428,7 @@ def stage(store: Store, result: Record, repo: str, branch: str) -> Record:
     plan.update(expires=int(time.time()) + 600, run=result["run"])
     return {
         "plan": plan,
-        "approval": store.put(encode(plan)),
+        "approval": pending(store, result, plan),
         "diff": result["diff"],
         "warning": "Creating a remote branch can trigger GitHub workflows. Review workflow permissions first.",
     }

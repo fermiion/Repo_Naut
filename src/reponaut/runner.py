@@ -145,7 +145,10 @@ def check_stages(
     ]
     result["checks"] = {}
     for stage, snapshot, pattern in stages:
-        check = execute(snapshot, pattern, image)
+        began = time.monotonic()
+        check: Record = dict(
+            execute(snapshot, pattern, image), elapsed_seconds=round(time.monotonic() - began, 6)
+        )
         result["checks"][stage] = check
         log = check["log"]
         counts = re.findall(r"^Ran (\d+) tests? in ", log, re.MULTILINE)

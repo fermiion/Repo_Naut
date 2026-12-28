@@ -153,6 +153,8 @@ class Store:
                 raise ValueError("Audit chain damaged")
             previous = key
             data = json.loads(self.get(event["ref"]))
+            if data.get("preview"):
+                self.get(data["preview"])
             for ref in data.get("artifacts", {}).values():
                 self.get(ref)
             if run is None or run == name:

@@ -132,3 +132,16 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "pinned"):
                 runner.execute({}, "test*.py", "-bad@sha256:" + "a" * 64)
             child.assert_not_called()
+
+    def test_metrics(self):
+        self.assertIsNone(self.call("metrics")["verification_rate"])
+        self.call("repair", self.target)
+        with patch.object(
+            runner, "execute", return_value={"code": 0, "log": "Ran 1 test in 0s\nOK"}
+        ):
+            item = self.call("run", self.target, "--image", "fixture")
+        metrics = self.call("metrics")
+        self.assertEqual(metrics["workflows"], 2)
+        self.assertEqual(metrics["verification_attempts"], 1)
+        self.assertEqual(metrics["reproduction_rate"], 0)
+        self.assertIn("Worker exit codes", self.call("report", item["run"], "--markdown"))

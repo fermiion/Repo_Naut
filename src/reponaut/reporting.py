@@ -29,6 +29,14 @@ def render(store: Store, run: str) -> str:
         "symbols",
         "frameworks",
         "candidate_id",
+        "index_seconds",
+        "review_seconds",
+        "elapsed_seconds",
+        "static_suspicions",
+        "explanation",
+        "original",
+        "candidate",
+        "authorization_scope",
     ):
         if name in record and record[name] is not None:
             # Escape control characters and Markdown delimiters in untrusted values.
@@ -92,3 +100,43 @@ def render(store: Store, run: str) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def metrics(store: Store) -> Record:
+    """Count each workflow once. Retries linked as new runs are separate attempts."""
+    from collections import Counter
+
+    history = store.audit()
+    runs: dict[str, list[str]] = {}
+    latest: dict[str, str] = {}
+    for event in history["events"]:
+        run = event["run"]
+        runs.setdefault(run, []).append(event["state"])
+        latest[run] = event["ref"]
+    outcomes: Counter[str] = Counter()
+    monitors: Counter[str] = Counter()
+    attempted = reproduced = verified = 0
+    for run, timeline in runs.items():
+        report = json.loads(store.get(latest[run]))
+        if timeline[-1] == "MONITORED":
+            monitors[report["status"]] += 1
+            continue
+        if "operation" not in report:
+            continue
+        outcomes[report["state"]] += 1
+        if "checks" in report:
+            attempted += 1
+            reproduced += int("REPRODUCTION" in timeline)
+            verified += int("PATCH_VERIFIED" in timeline)
+    return {
+        "workflows": sum(outcomes.values()),
+        "outcomes": dict(outcomes),
+        "monitor_outcomes": dict(monitors),
+        "verification_attempts": attempted,
+        "reproduced": reproduced,
+        "verified": verified,
+        "reproduction_rate": reproduced / attempted if attempted else None,
+        "verification_rate": verified / attempted if attempted else None,
+        "usage": store.usage(),
+        "budget": store.budget(),
+    }

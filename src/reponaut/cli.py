@@ -18,7 +18,7 @@ from .isolation import probe
 from .lifecycle import validate
 from .management import manage, register, shorthand
 from .repair import contract, propose, ranked
-from .reporting import render
+from .reporting import metrics, render
 from .reviewer import inspect_patch
 from .runner import verify
 from .store import Record, Store, encode
@@ -35,6 +35,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="compact machine-readable report")
     sub = p.add_subparsers(dest="command")
     register(sub)
+    sub.add_parser("metrics", help="summarize audited local workflow outcomes")
     sub.add_parser("budget", help="show UTC request and cost reservations")
     sub.add_parser("usage", help="aggregate reported token counts for accepted model responses")
     sub.add_parser("version", help="print version")
@@ -151,7 +152,14 @@ def workflow(
             with args.contract.open("rb") as stream:
                 result["spec"] = contract(stream.read(32769))
         save("STARTED")
+        index_start = time.monotonic()
         report, files = scan(root, store)
+        result.update(
+            index_seconds=round(time.monotonic() - index_start, 6),
+            python_files=report["python_files"],
+            symbols=report["symbols"],
+            static_suspicions=len(report["findings"]),
+        )
         if store.cancel_requested(run):
             raise KeyboardInterrupt("Cancelled by operator")
         if previous and (
@@ -195,6 +203,8 @@ def workflow(
             save("INDEXED")
             spec = result["spec"]
             proposal, changes = propose(files, spec)
+            if previous and previous.get("patch") and previous["patch"] != proposal.get("patch"):
+                raise ValueError("Changed repair requires a fresh run")
             result.update(proposal)
             if changes:
                 if (
@@ -213,7 +223,9 @@ def workflow(
                     save("PATCH_GENERATED")
                 if getattr(args, "provider", None):
                     advisor = panel if args.panel else review
+                    review_start = time.monotonic()
                     result["advice"] = advisor(result, args.provider, args.model, store)
+                    result["review_seconds"] = round(time.monotonic() - review_start, 6)
                     result["reviewed_patch"] = result["patch"]
                     if result["advice"]["verdict"] == "unsure":
                         result.update(
@@ -271,6 +283,8 @@ def dispatch(args: argparse.Namespace) -> Record | str:
                 (str(root), '"' + args.query.replace('"', '""') + '"'),
             )
             return {"matches": [dict(zip(("path", "name", "kind", "line"), r)) for r in rows]}
+        if cmd == "metrics":
+            return metrics(store)
         if cmd == "budget":
             return store.budget()
         if cmd == "usage":
