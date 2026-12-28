@@ -74,15 +74,27 @@ def parser() -> argparse.ArgumentParser:
         if name in ("resume", "verify"):
             cmd.add_argument("--image")
         if name == "contribute":
+            cmd.add_argument("--image")
             cmd.add_argument("--fork", help="existing direct fork holding the verified branch")
         if name in ("stage", "contribute"):
-            cmd.add_argument("--github", required=True)
-            cmd.add_argument("--branch", required=True)
+            cmd.add_argument("--github", required=name == "stage")
+            cmd.add_argument("--branch", required=name == "stage")
+    cmd = sub.add_parser("fork", help="preview a personal fork for a verified contribution")
+    cmd.add_argument("run")
+    cmd.add_argument("--github", required=True)
+    cmd.add_argument("--destination", required=True)
+    cmd = sub.add_parser("revoke", help="permanently invalidate a preview")
+    cmd.add_argument("approval")
     cmd = sub.add_parser("publish", help="explicitly authorize one reviewed remote action")
     cmd.add_argument("--approve", required=True)
     cmd = sub.add_parser("monitor", help="read current PR checks and reviews")
     cmd.add_argument("github")
     cmd.add_argument("number", type=int)
+    cmd.add_argument(
+        "--details",
+        action="store_true",
+        help="include review comments and failed check annotations",
+    )
     cmd.add_argument("--polls", type=int, choices=range(1, 21), default=1, metavar="1..20")
     return p
 
@@ -228,6 +240,14 @@ def dispatch(args: argparse.Namespace) -> Record | str:
     cmd = args.command
     root = args.repo.resolve(strict=True) if hasattr(args, "repo") else None
     settings = args.settings = Settings.load(args.config)
+    directory_preview = cmd == "contribute" and Path(args.run).is_dir()
+    if directory_preview:
+        if args.fork:
+            raise ValueError("Use a verified run ID to preview a PR from an existing fork")
+        root = Path(args.run).resolve(strict=True)
+        args.command = "run"
+        args.image = args.image or settings.image
+        args.provider = args.contract = args.candidate = None
     if cmd in {"check-sandbox", "sandbox"}:
         return probe(args.image or settings.image or "")
     if cmd in ("repair", "run", "resume"):
@@ -254,6 +274,22 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             if args.anchor and args.anchor not in {item["hash"] for item in history["events"]}:
                 raise ValueError("Previously recorded audit head missing")
             return history
+        if cmd == "revoke":
+            return github.revoke(store, args.approval)
+        if cmd == "fork":
+            return github.prepare_fork(store, store.latest(args.run), args.github, args.destination)
+        if directory_preview and root is not None:
+            if bool(args.github) != bool(args.branch):
+                raise ValueError("Specify both --github and --branch to prepare remote staging")
+            local = workflow(args, store, root)
+            if local["state"] != "PATCH_VERIFIED":
+                return local
+            if args.github:
+                return github.stage(store, local, args.github, args.branch)
+            return dict(
+                local,
+                next_action="Review the patch and policies. Use stage with the run ID, --github and --branch for a branch preview.",
+            )
         if cmd == "publish":
             return github.publish(store, args.approve)
         if cmd == "monitor":
@@ -262,7 +298,7 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             for attempt in range(args.polls):
                 if attempt:
                     time.sleep(30)
-                status = github.monitor(args.github, args.number)
+                status = github.monitor(args.github, args.number, details=args.details)
                 if head and status["head"] != head:
                     status["status"] = "HEAD_CHANGED"
                 head = status["head"]
@@ -282,6 +318,8 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             if cmd == "stage":
                 return github.stage(store, prior, args.github, args.branch)
             if cmd == "contribute":
+                if not args.github or not args.branch:
+                    raise ValueError("Draft preview requires --github and --branch")
                 return github.prepare(store, prior, args.github, args.branch, args.fork)
             if prior.get("review_requested") and prior.get("advice", {}).get("verdict") != "agree":
                 raise ValueError("Advisory disagreement requires a new reviewed run")

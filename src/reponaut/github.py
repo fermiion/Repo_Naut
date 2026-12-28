@@ -43,7 +43,65 @@ def pages(repo: str, endpoint: str, field: str | None = None) -> list[Record]:
     raise ValueError("Remote listing exceeds safe pagination budget")
 
 
-def monitor(repo: str, number: int) -> Record:
+def classify(text: str) -> str:
+    """Labels aid triage only and never trigger commands or further writes."""
+    for label, pattern in [
+        (
+            "STOP",
+            r"\b(?:stop|pause|disable|cease)\s+(?:all |the |this )?(?:bot|automation|automated|reponaut)\b|\bdo not (?:push|continue|automate)\b",
+        ),
+        (
+            "INFRASTRUCTURE",
+            r"\b(?:runner unavailable|network|rate limit|connection timed out|no space left|502 bad gateway)\b",
+        ),
+        ("TEST", r"\b(?:assertionerror|test|tests|pytest|unittest|regression)\b"),
+        ("QUALITY", r"\b(?:ruff|mypy|lint|formatting|type checking)\b"),
+        ("DOCUMENTATION", r"\b(?:docs?|documentation|readme)\b"),
+    ]:
+        if re.search(pattern, text, re.IGNORECASE):
+            return label
+    return "UNCLASSIFIED"
+
+
+def feedback(repo: str, number: int, checks: list[Record], reviews: list[Record]) -> Record:
+    comments = [
+        *reviews,
+        *pages(repo, f"issues/{number}/comments"),
+        *pages(repo, f"pulls/{number}/comments"),
+    ]
+    notes = []
+    for c in comments:
+        body = str(c.get("body") or "")
+        notes.append(
+            {
+                "author": (c.get("user") or {}).get("login"),
+                "classification": classify(body),
+                "url": c.get("html_url"),
+                "excerpt": body[:400],
+            }
+        )
+    annotations = []
+    for check in [
+        c for c in checks if c.get("conclusion") in ("failure", "timed_out", "action_required")
+    ][:5]:
+        for note in pages(repo, f"check-runs/{int(check['id'])}/annotations")[:20]:
+            annotations.append(
+                {
+                    "check": check["name"],
+                    "classification": classify(note["message"]),
+                    "path": note.get("path"),
+                    "line": note.get("start_line"),
+                    "excerpt": note["message"][:400],
+                }
+            )
+    return {
+        "comments": notes,
+        "annotations": annotations,
+        "stop_requested": any(n["classification"] == "STOP" for n in notes),
+    }
+
+
+def monitor(repo: str, number: int, *, details: bool = False) -> Record:
     if number < 1:
         raise ValueError("Invalid pull request")
     pr = api(repo, f"pulls/{number}")
@@ -69,7 +127,13 @@ def monitor(repo: str, number: int) -> Record:
         status = "WAITING"
     else:
         status = "CHECKS_COMPLETE"
+    extra: Record = {}
+    if details and pr["state"] == "open":
+        extra = feedback(repo, number, checks, reviews)
+        if extra["stop_requested"]:
+            status = "STOP_REQUESTED"
     return {
+        **extra,
         "url": pr["html_url"],
         "state": pr["state"],
         "head": sha,
@@ -96,6 +160,27 @@ def check_guidance(result: Record, tree: Record) -> None:
         raise ValueError("Incomplete or changed contribution guidance. Review a fresh checkout.")
     if any(item.get("blocked") for item in result.get("policies", [])):
         raise ValueError("Contribution guidance restricts automated changes")
+
+
+def context(result: Record, meta: Record, tree: Record) -> Record:
+    templates = sorted(
+        f["path"]
+        for f in tree["tree"]
+        if "issue_template" in f["path"].lower() or "pull_request_template" in f["path"].lower()
+    )
+    return {
+        "license": (meta.get("license") or {}).get("spdx_id"),
+        "templates": templates[:30],
+        "owner": (meta.get("owner") or {}).get("login"),
+        "policies": result.get("policies", []),
+        "evidence": result.get("explanation"),
+        "structural_review": result.get("structural_review"),
+        "checks": {name: value["code"] for name, value in result.get("checks", {}).items()},
+        "limitations": [
+            "Python snapshot only",
+            "Human review of license, CLA, DCO and automation rules required",
+        ],
+    }
 
 
 def preview(result: Record, repo: str, branch: str, fork: str | None = None) -> Record:
@@ -151,12 +236,16 @@ def preview(result: Record, repo: str, branch: str, fork: str | None = None) -> 
     issues = pages(repo, "issues?state=open")
     related = [i["html_url"] for i in issues if result["function"].lower() in i["title"].lower()]
     body = (
-        result["explanation"] + "\n\nAdded a contract regression test. "
+        f"## Problem\n\n{result['explanation']}\n\n## Change\n\n"
+        f"Correct the calculation in {result['file']} and add a contract regression test. "
+        "\n\n## Verification\n\n"
         "Recorded the baseline, reproduced the mismatch and checked the patched Python unittest suite. "
-        "Verification used a Python-only snapshot.\n\nPatch SHA-256: " + result["patch"]
+        "Verification used a Python-only snapshot.\n\n"
+        "RepoNaut generated this change automatically. Please review the examples and assumptions.\n\n"
+        "Patch SHA-256 " + result["patch"]
     )
     return {
-        "policies": result.get("policies", []),
+        **context(result, meta, tree),
         "action": "create-draft-pr",
         "fork": fork,
         "source_id": source_id,
@@ -180,8 +269,86 @@ def prepare(
     return {"plan": plan, "approval": store.put(encode(plan)), "diff": result["diff"]}
 
 
+def fork_plan(result: Record, repo: str, destination: str) -> Record:
+    if result["state"] != "PATCH_VERIFIED" or not result["base"]:
+        raise ValueError("Need a verified repair at a known commit")
+    meta = api(repo, "")
+    if meta.get("private", True) or meta["archived"] or meta.get("allow_forking") is False:
+        raise ValueError("Only active public repositories that allow forks are supported")
+    identity = subprocess.run(
+        ["gh", "api", "--hostname", "github.com", "user", "--jq", ".login"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    ).stdout.strip()
+    expected = identity + "/" + meta["name"]
+    if destination.lower() != expected.lower() or expected.lower() == repo.lower():
+        raise ValueError("Expected the signed-in user's fork destination")
+    branch = meta["default_branch"]
+    base = api(repo, "commits/" + urllib.parse.quote(branch, safe=""))["sha"]
+    if base != result["base"]:
+        raise ValueError("Fork source changed")
+    tree = api(repo, "git/trees/" + base + "?recursive=1")
+    check_guidance(result, tree)
+    if {f["path"]: f["sha"] for f in tree["tree"] if f["path"].endswith(".py")} != result[
+        "source_hashes"
+    ]:
+        raise ValueError("Fork snapshot differs")
+    return {
+        **context(result, meta, tree),
+        "action": "create-fork",
+        "repository": repo,
+        "repository_id": meta["id"],
+        "destination": expected,
+        "branch": branch,
+        "base_sha": base,
+        "patch": result["patch"],
+        "request": {"default_branch_only": True, "name": meta["name"]},
+    }
+
+
+def prepare_fork(store: Store, result: Record, repo: str, destination: str) -> Record:
+    plan = fork_plan(result, repo, destination)
+    plan.update(expires=int(time.time()) + 600, run=result["run"])
+    return {"plan": plan, "approval": store.put(encode(plan)), "diff": result["diff"]}
+
+
+def revoke(store: Store, approval: str) -> Record:
+    plan = json.loads(store.get(approval))
+    if not isinstance(plan, dict) or plan.get("action") not in {
+        "create-fork",
+        "create-branch",
+        "create-draft-pr",
+    }:
+        raise ValueError("Expected a preview identifier")
+    prior = store.latest(plan["run"])
+    with store.db:
+        store.db.execute("INSERT INTO used VALUES (?)", (approval,))
+    store.record(plan["run"], "REVOKED", dict(prior, approval=approval))
+    return {"state": "REVOKED", "run": plan["run"]}
+
+
 def publish(store: Store, approval: str) -> Record:
     plan = json.loads(store.get(approval))
+    if isinstance(plan, dict) and plan.get("action") == "create-fork":
+        result = store.latest(plan["run"])
+        fresh = fork_plan(result, plan["repository"], plan["destination"])
+        fresh.update(run=plan["run"], expires=plan["expires"])
+        if fresh != plan or time.time() >= plan["expires"]:
+            raise ValueError("Changed or expired fork preview")
+        with store.db:
+            store.db.execute("INSERT INTO used VALUES (?)", (approval,))
+        store.record(plan["run"], "FORK_ATTEMPT", dict(result, approval=approval))
+        remote = api(plan["repository"], "forks", plan["request"])
+        if remote["full_name"].lower() != plan["destination"].lower():
+            raise ValueError("Unexpected fork destination. Inspect the result before proceeding.")
+        store.record(plan["run"], "FORK_REQUESTED", dict(result, fork=remote["full_name"]))
+        return {
+            "state": "FORK_REQUESTED",
+            "destination": remote["full_name"],
+            "url": remote["html_url"],
+        }
     if isinstance(plan, dict) and plan.get("action") == "create-branch":
         return push_branch(store, plan, approval)
     if not isinstance(plan, dict) or plan.get("action") != "create-draft-pr":
@@ -236,7 +403,7 @@ def staging_plan(store: Store, result: Record, repo: str, branch: str) -> Record
             }
         )
     return {
-        "policies": result.get("policies", []),
+        **context(result, meta, tree),
         "action": "create-branch",
         "repository": repo,
         "repository_id": meta["id"],
