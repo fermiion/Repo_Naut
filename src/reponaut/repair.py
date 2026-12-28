@@ -6,6 +6,7 @@ import json
 import operator
 import re
 
+from .expressions import search
 from .oracle import observations
 from .store import Record, digest, encode
 
@@ -59,7 +60,6 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
     parts = path[:-3].split("/")
     if any("/".join(parts[:i]) + "/__init__.py" not in files for i in range(1, len(parts))):
         raise ValueError("Nested modules require explicit package initializers")
-    module = ".".join(parts)
     source = files[path].decode("utf8")
     tree = ast.parse(source)
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn]
@@ -77,21 +77,22 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
         or args.kwarg
         or args.kwonlyargs
         or args.posonlyargs
-        or len(body) != 1
-        or not isinstance(body[0], ast.Return)
+        or not body
+        or not isinstance(body[-1], ast.Return)
     ):
         raise ValueError("Only simple single-argument return predicates supported")
-    expr = body[0].value
-    if not isinstance(expr, (ast.Compare, ast.BinOp)) or expr.lineno != expr.end_lineno:
-        raise ValueError("Expected a single-line comparison or arithmetic operation")
-    snippet = ast.get_source_segment(source, expr)
-    if snippet is None:
-        raise ValueError("Missing expression location")
+    last = body[-1]
+    assert isinstance(last, ast.Return)
+    expr = last.value
+    snippet = ast.get_source_segment(source, expr) if expr else None
     match = re.fullmatch(
-        re.escape(args.args[0].arg) + r"\s*(==|!=|<=?|>=?|[+*-])\s*(-?[0-9]{1,16})", snippet
+        re.escape(args.args[0].arg) + r"\s*(==|!=|<=?|>=?|[+*-])\s*(-?[0-9]{1,16})", snippet or ""
     )
-    if not match:
-        raise ValueError("Expected argument, supported operator and an integer literal")
+    if len(body) > 1 or not match or not snippet or not expr or expr.lineno != expr.end_lineno:
+        report, correction = search(source, node, body, spec)
+        if correction is None:
+            return report, None
+        return assemble(files, spec, report, correction)
     old, boundary = match[1], int(match[2])
     cases = dict(spec["cases"])
     arithmetic = old in ARITH
@@ -105,7 +106,7 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
         {"input": x, "expected": y, "before": operations[old](x, boundary)}
         for x, y in cases.items()
     ]
-    report: Record = {
+    report = {
         "file": path,
         "function": fn,
         "line": expr.lineno,
@@ -131,7 +132,6 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
     report["candidate"] = new
     for item in observations:
         item["after"] = operations[new](item["input"], boundary)
-    witness = failed[0]
     lines = source.splitlines(keepends=True)
     row = expr.lineno - 1
     at = expr.col_offset + len(snippet[: match.start(1)].encode())
@@ -140,6 +140,17 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
         raise ValueError("Comparison position mismatch")
     lines[row] = (line[:at] + new.encode() + line[at + len(old) :]).decode()
     updated = "".join(lines)
+    return assemble(files, spec, report, updated)
+
+
+def assemble(
+    files: dict[str, bytes], spec: Record, report: Record, updated: str
+) -> tuple[Record, dict[str, bytes]]:
+    path, fn = spec["file"], spec["function"]
+    module = path[:-3].replace("/", ".")
+    arithmetic = type(spec["cases"][0][1]) is int
+    witness = next(item for item in report["cases"] if item["before"] != item["expected"])
+    old = report["original"]
     ast.parse(updated)
     assertion = "assertEqual" if arithmetic else "assertIs"
     test = (

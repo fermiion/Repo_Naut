@@ -98,7 +98,7 @@ def check_guidance(result: Record, tree: Record) -> None:
         raise ValueError("Contribution guidance restricts automated changes")
 
 
-def preview(result: Record, repo: str, branch: str) -> Record:
+def preview(result: Record, repo: str, branch: str, fork: str | None = None) -> Record:
     if result["state"] != "PATCH_VERIFIED" or not result["base"]:
         raise ValueError("Need verified patch and known Git base")
     if not re.fullmatch(r"reponaut/[a-zA-Z0-9_-]+", branch):
@@ -110,8 +110,22 @@ def preview(result: Record, repo: str, branch: str) -> Record:
     base = api(repo, "commits/" + urllib.parse.quote(target, safe=""))["sha"]
     if base != result["base"]:
         raise ValueError("Base no longer matches")
-    head = api(repo, "commits/" + branch)["sha"]
-    compare = api(repo, f"compare/{base}...{head}")
+    source_repo = fork or repo
+    source_id = meta["id"]
+    head_ref = branch
+    if fork:
+        source = api(fork, "")
+        if (
+            not source.get("fork")
+            or source.get("parent", {}).get("id") != meta["id"]
+            or source["archived"]
+            or source["full_name"].lower() != fork.lower()
+        ):
+            raise ValueError("Expected a direct active fork of the destination")
+        source_id = source["id"]
+        head_ref = source["owner"]["login"] + ":" + branch
+    head = api(source_repo, "commits/" + branch)["sha"]
+    compare = api(source_repo, f"compare/{base}...{head}")
     files = compare["files"]
     if (
         compare["status"] != "ahead"
@@ -121,7 +135,7 @@ def preview(result: Record, repo: str, branch: str) -> Record:
     ):
         raise ValueError("Unrelated remote changes")
     for sha, expected in [(base, result["source_hashes"]), (head, result["patched_hashes"])]:
-        tree = api(repo, "git/trees/" + sha + "?recursive=1")
+        tree = api(repo if sha == base else source_repo, "git/trees/" + sha + "?recursive=1")
         check_guidance(result, tree)
         actual = {f["path"]: f["sha"] for f in tree["tree"] if f["path"].endswith(".py")}
         if tree["truncated"] or actual != expected:
@@ -144,6 +158,9 @@ def preview(result: Record, repo: str, branch: str) -> Record:
     return {
         "policies": result.get("policies", []),
         "action": "create-draft-pr",
+        "fork": fork,
+        "source_id": source_id,
+        "source_branch": branch,
         "repository": repo,
         "repository_id": meta["id"],
         "base_sha": base,
@@ -151,12 +168,14 @@ def preview(result: Record, repo: str, branch: str) -> Record:
         "patch": result["patch"],
         "related": related,
         "guidelines": f"https://github.com/{repo}/community",
-        "request": {"title": title, "body": body, "base": target, "head": branch, "draft": True},
+        "request": {"title": title, "body": body, "base": target, "head": head_ref, "draft": True},
     }
 
 
-def prepare(store: Store, result: Record, repo: str, branch: str) -> Record:
-    plan = preview(result, repo, branch)
+def prepare(
+    store: Store, result: Record, repo: str, branch: str, fork: str | None = None
+) -> Record:
+    plan = preview(result, repo, branch, fork)
     plan.update(expires=int(time.time()) + 600, run=result["run"])
     return {"plan": plan, "approval": store.put(encode(plan)), "diff": result["diff"]}
 
@@ -168,7 +187,12 @@ def publish(store: Store, approval: str) -> Record:
     if not isinstance(plan, dict) or plan.get("action") != "create-draft-pr":
         raise ValueError("Expected a draft PR preview")
     result = store.latest(plan["run"])
-    fresh = preview(result, plan["repository"], plan["request"]["head"])
+    fresh = preview(
+        result,
+        plan["repository"],
+        plan.get("source_branch", plan["request"]["head"]),
+        plan.get("fork"),
+    )
     fresh.update(expires=plan["expires"], run=plan["run"])
     if fresh != plan or time.time() >= plan["expires"]:
         raise ValueError("Expired or changed preview")

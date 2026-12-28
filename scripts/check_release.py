@@ -1,4 +1,5 @@
 """Local release preflight. Never writes remotes, changes source or generates a lock."""
+
 import json
 import os
 import shutil
@@ -22,7 +23,10 @@ def check(name: str, *cmd: str) -> None:
         return
     if proc.returncode:
         print((proc.stdout + proc.stderr)[-2000:], file=sys.stderr)
-    results[name] = "PASS" if proc.returncode == 0 else "FAIL"
+    passed = proc.returncode == 0
+    if passed and name.startswith("worker_"):
+        passed = json.loads(proc.stdout).get("state") == "PATCH_VERIFIED"
+    results[name] = "PASS" if passed else "FAIL"
 
 
 check("unit", sys.executable, "-m", "unittest", "discover", "-s", "tests")
@@ -34,10 +38,22 @@ check("docker", "docker", "info")
 image = os.environ.get("REPONAUT_IMAGE")
 if results["docker"] == "PASS" and image:
     import tempfile
+
     with tempfile.TemporaryDirectory() as state:
-        for sample in ("shop", "parcel", "fees"):
-            check("worker_" + sample, sys.executable, "-m", "reponaut", "--home", state,
-                  "run", "examples/" + sample, "--image", image)
+        check("policy", sys.executable, "-m", "reponaut", "check-sandbox", "--image", image)
+        for sample in ("shop", "parcel", "fees", "cart"):
+            check(
+                "worker_" + sample,
+                sys.executable,
+                "-m",
+                "reponaut",
+                "--home",
+                state,
+                "run",
+                "examples/" + sample,
+                "--image",
+                image,
+            )
 else:
     results["worker"] = "BLOCKED: Docker and REPONAUT_IMAGE required"
 check("uv", "uv", "--version")

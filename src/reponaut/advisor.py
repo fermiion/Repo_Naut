@@ -30,12 +30,16 @@ ROLES = {
 
 def panel(result: Record, provider: str, model: str, store: Store) -> Record:
     reviews = {}
+    models = {}
     for role in ROLES:
-        reviews[role] = review(result, provider, model, store, role=role)
+        selected = getattr(getattr(store, "settings", None), role + "_model", None) or model
+        models[role] = selected
+        reviews[role] = review(result, provider, selected, store, role=role)
     return {
         "provider": provider,
         "model": model,
         "reviews": reviews,
+        "models": models,
         "verdict": "agree"
         if all(item["verdict"] == "agree" for item in reviews.values())
         else "unsure",
@@ -49,6 +53,10 @@ def review(
         raise ValueError("Specify --model for advisory review")
     facts = {key: result[key] for key in ("threshold", "original", "candidate", "cases")}
     prompt = "Evaluate the change against these cases. Return JSON with verdict (agree or unsure) and reason (string). "
+    facts["cases"] = [
+        {k: c[k] for k in ("input", "expected", "before", "after") if k in c}
+        for c in facts["cases"]
+    ]
     if role:
         prompt = ROLES[role] + " " + prompt
         if role == "cause":
@@ -86,6 +94,7 @@ def review(
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     for attempt in range(2):
         try:
+            store.reserve_request()
             with client.open(request, timeout=20) as response:
                 response_data = response.read(32769)
                 if len(response_data) > 32768:

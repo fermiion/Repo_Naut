@@ -14,6 +14,7 @@ from . import __version__, github
 from .advisor import PROVIDERS, panel, review
 from .config import Settings
 from .index import scan
+from .isolation import probe
 from .lifecycle import validate
 from .repair import contract, propose, ranked
 from .reviewer import inspect_patch
@@ -33,6 +34,8 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command")
     sub.add_parser("usage", help="aggregate reported token counts for accepted model responses")
     sub.add_parser("version", help="print version")
+    sandbox = sub.add_parser("check-sandbox", help="probe Docker restrictions using a fixed test")
+    sandbox.add_argument("--image")
     for name, help_text in [
         ("analyze", "index Python files and dependencies"),
         ("discover", "rank unverified correctness findings"),
@@ -68,6 +71,8 @@ def parser() -> argparse.ArgumentParser:
             )
         if name == "resume":
             cmd.add_argument("--image", required=True)
+        if name == "contribute":
+            cmd.add_argument("--fork", help="existing direct fork holding the verified branch")
         if name in ("stage", "contribute"):
             cmd.add_argument("--github", required=True)
             cmd.add_argument("--branch", required=True)
@@ -76,6 +81,7 @@ def parser() -> argparse.ArgumentParser:
     cmd = sub.add_parser("monitor", help="read current PR checks and reviews")
     cmd.add_argument("github")
     cmd.add_argument("number", type=int)
+    cmd.add_argument("--polls", type=int, choices=range(1, 21), default=1, metavar="1..20")
     return p
 
 
@@ -92,7 +98,13 @@ def workflow(
     start = time.monotonic()
     run = uuid.uuid4().hex[:16]
     result: Record = {"run": run, "root": str(root), "state": "STARTED", "operation": args.command}
+    if getattr(args, "provider", None):
+        result["review_requested"] = True
     if previous:
+        if previous.get("review_requested"):
+            result["review_requested"] = True
+            result["advice"] = previous["advice"]
+            result["reviewed_patch"] = previous["reviewed_patch"]
         result["parent"] = previous["run"]
         result["spec"] = previous["spec"]
         if "contract_source" in previous:
@@ -163,6 +175,12 @@ def workflow(
             proposal, changes = propose(files, spec)
             result.update(proposal)
             if changes:
+                if (
+                    previous
+                    and previous.get("review_requested")
+                    and previous["reviewed_patch"] != proposal["patch"]
+                ):
+                    raise ValueError("Changed repair requires fresh model review")
                 result["structural_review"] = inspect_patch(files, changes, spec, proposal)
                 result.update(
                     source_hashes=blobs(files),
@@ -174,6 +192,7 @@ def workflow(
                 if getattr(args, "provider", None):
                     advisor = panel if args.panel else review
                     result["advice"] = advisor(result, args.provider, args.model, store)
+                    result["reviewed_patch"] = result["patch"]
                     if result["advice"]["verdict"] == "unsure":
                         result.update(
                             state="INCONCLUSIVE",
@@ -203,6 +222,8 @@ def dispatch(args: argparse.Namespace) -> Record | str:
     cmd = args.command
     root = args.repo.resolve(strict=True) if hasattr(args, "repo") else None
     settings = args.settings = Settings.load(args.config)
+    if cmd == "check-sandbox":
+        return probe(args.image or settings.image or "")
     if cmd in ("repair", "run", "resume"):
         if cmd == "run":
             args.image = args.image or settings.image
@@ -210,7 +231,7 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             if args.panel and not args.provider:
                 raise ValueError("--panel requires explicit --provider")
             args.model = args.model or settings.model
-    store = Store(args.home or settings.home, root)
+    store = Store(args.home or settings.home, root, settings)
     try:
         if cmd == "search":
             rows = store.db.execute(
@@ -228,10 +249,20 @@ def dispatch(args: argparse.Namespace) -> Record | str:
         if cmd == "publish":
             return github.publish(store, args.approve)
         if cmd == "monitor":
-            status = github.monitor(args.github, args.number)
-            status["run"] = uuid.uuid4().hex[:16]
-            store.record(status["run"], "MONITORED", status)
-            return status
+            run = uuid.uuid4().hex[:16]
+            head = None
+            for attempt in range(args.polls):
+                if attempt:
+                    time.sleep(30)
+                status = github.monitor(args.github, args.number)
+                if head and status["head"] != head:
+                    status["status"] = "HEAD_CHANGED"
+                head = status["head"]
+                status.update(run=run, poll=attempt + 1)
+                store.record(run, "MONITORED", status)
+                if status["status"] != "WAITING" or attempt + 1 == args.polls:
+                    return status
+            raise ValueError("Invalid poll count")
         if cmd in ("report", "patch", "stage", "contribute", "resume"):
             prior = store.latest(args.run)
             if cmd == "report":
@@ -243,8 +274,8 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             if cmd == "stage":
                 return github.stage(store, prior, args.github, args.branch)
             if cmd == "contribute":
-                return github.prepare(store, prior, args.github, args.branch)
-            if prior.get("advice", {}).get("verdict") == "unsure":
+                return github.prepare(store, prior, args.github, args.branch, args.fork)
+            if prior.get("review_requested") and prior.get("advice", {}).get("verdict") != "agree":
                 raise ValueError("Advisory disagreement requires a new reviewed run")
             if "spec" not in prior or "snapshot" not in prior:
                 raise ValueError("No repair checkpoint")

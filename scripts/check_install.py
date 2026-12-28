@@ -27,7 +27,7 @@ def smoke(tmp: Path) -> None:
     version = call(cli, "--version")
     if version != call(python, "-m", "reponaut", "version"):
         raise RuntimeError("Console and module versions differ")
-    for name in ("shop", "fees", "parcel"):
+    for name in ("shop", "fees", "parcel", "cart"):
         target = tmp / name
         shutil.copytree(ROOT / "examples" / name, target, ignore=shutil.ignore_patterns("__pycache__"))
         before = json.loads(call(cli, "--json", "analyze", target))

@@ -8,6 +8,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .config import Settings
+
 Record = dict[str, Any]
 
 
@@ -20,7 +22,10 @@ def digest(data: bytes) -> str:
 
 
 class Store:
-    def __init__(self, directory: str | Path, root: Path | None = None) -> None:
+    def __init__(
+        self, directory: str | Path, root: Path | None = None, settings: Settings | None = None
+    ) -> None:
+        self.settings = settings or Settings()
         self.home = Path(directory).expanduser().resolve()
         if root and self.home.is_relative_to(root):
             raise ValueError("Keep the state directory outside the target")
@@ -32,9 +37,21 @@ class Store:
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,run TEXT,body TEXT,hash TEXT);
         CREATE TRIGGER IF NOT EXISTS immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'immutable'); END;
         CREATE TRIGGER IF NOT EXISTS permanent BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'immutable'); END;
+        CREATE TABLE IF NOT EXISTS attempts(day TEXT PRIMARY KEY, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS usage(provider TEXT,model TEXT,created INTEGER,input_tokens INTEGER,output_tokens INTEGER);
         CREATE TABLE IF NOT EXISTS used(token TEXT PRIMARY KEY);
         """)
+
+    def reserve_request(self) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("INSERT OR IGNORE INTO attempts VALUES (date('now'),0)")
+            updated = self.db.execute(
+                "UPDATE attempts SET count=count+1 WHERE day=date('now') AND count<?",
+                (self.settings.daily_requests,),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("Daily AI request limit reached")
 
     def put(self, data: bytes) -> str:
         key = digest(data)

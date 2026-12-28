@@ -73,6 +73,47 @@ def revision(root: Path) -> str | None:
     return value if re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", value) else None
 
 
+def wraparound(loop: ast.For) -> ast.Subscript | None:
+    """Check a zero-based loop's first comparison for an implicit last-element read."""
+    call = loop.iter
+    target = loop.target
+    if not (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "enumerate"
+        and len(call.args) == 1
+        and not call.keywords
+        and isinstance(call.args[0], ast.Name)
+        and isinstance(target, ast.Tuple)
+        and len(target.elts) == 2
+        and isinstance(target.elts[0], ast.Name)
+        and isinstance(loop.body[0], ast.If)
+    ):
+        return None
+    index = target.elts[0].id
+    test = loop.body[0].test
+    if not isinstance(test, ast.Compare):
+        return None
+    for item in ast.walk(test):
+        if not (
+            isinstance(item, ast.Subscript)
+            and isinstance(item.value, ast.Name)
+            and item.value.id == call.args[0].id
+        ):
+            continue
+        offset = item.slice
+        if (
+            isinstance(offset, ast.BinOp)
+            and isinstance(offset.op, ast.Sub)
+            and isinstance(offset.left, ast.Name)
+            and offset.left.id == index
+            and isinstance(offset.right, ast.Constant)
+            and offset.right.value == 1
+        ):
+            return item
+    return None
+
+
 def inspect_source(data: bytes) -> Record:
     symbols: list[list[str | int]] = []
     imports: set[str] = set()
@@ -125,6 +166,15 @@ def inspect_source(data: bytes) -> Record:
             finding(node, "RN002", "Literal zero divisor or modulo operand", "high")
         if isinstance(node, ast.Assert) and isinstance(node.test, ast.Tuple) and node.test.elts:
             finding(node, "RN003", "Nonempty tuple assertion is always truthy", "medium")
+        if isinstance(node, ast.For):
+            previous = wraparound(node)
+            if previous is not None:
+                finding(
+                    previous,
+                    "RN005",
+                    "At index zero this comparison reads the final element. Check whether wraparound is intended.",
+                    "medium",
+                )
         if isinstance(node, ast.Dict):
             seen = set()
             for key in node.keys:
@@ -198,7 +248,7 @@ def scan(root: Path, store: Store) -> tuple[Record, dict[str, bytes]]:
             if size > 16 * 1024**2 or len(files) >= 3000 or len(data) > 262144:
                 raise ValueError("Source budget exceeded")
             files[rel] = data
-            key = "ast3-" + digest(data)
+            key = "ast4-" + digest(data)
             row = store.db.execute("SELECT data FROM cache WHERE key=?", (key,)).fetchone()
             if row:
                 hits += 1
