@@ -60,8 +60,8 @@ python3 -m benchmarks.upstream "$CASES"
 | Labelled manifest | Two exact proposals, two correct controls |
 | Installed source indexing | 229 Python files from packaging, pytest and hypothesis. All 229 cache hits on the second scan |
 | Historical sources | One matched assertion defect before a fix, one potential wraparound, two misses. No verified upstream repair |
-| GitHub and AI | Simulated provider and GitHub responses. No live writes or paid calls in these tests |
-| Worker policy and end-to-end Docker matrix | Pending for this revision. The local execution environment had no working Docker binary |
+| GitHub and AI | The CLI read live checks and comments from draft PR #1. Provider and publication tests used simulated responses. |
+| Worker policy and end-to-end Docker matrix | [Run 52374332665](https://github.com/fermiion/Repo_Naut/actions/runs/52374332665) passed both Linux worker jobs at f0d9985, including all five examples and the policy probe |
 
 The clean install script applies only the generated test to each disposable fixture, requires
 an assertion failure and then applies the proposed source change and runs the suite.
