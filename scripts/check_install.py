@@ -27,7 +27,7 @@ def smoke(tmp: Path) -> None:
     version = call(cli, "--version")
     if version != call(python, "-m", "reponaut", "version"):
         raise RuntimeError("Console and module versions differ")
-    for name in ("shop", "fees", "parcel", "cart"):
+    for name in ("shop", "fees", "parcel", "cart", "tariff"):
         target = tmp / name
         shutil.copytree(ROOT / "examples" / name, target, ignore=shutil.ignore_patterns("__pycache__"))
         before = json.loads(call(cli, "--json", "analyze", target))
@@ -38,7 +38,15 @@ def smoke(tmp: Path) -> None:
         patch = tmp / f"{name}.diff"
         patch.write_bytes(call(cli, "patch", report["run"]))
         call("git", "apply", "--check", patch, cwd=target)
-        call("git", "apply", patch, cwd=target)
+        call("git", "apply", "--include=test_reponaut_regression.py", patch, cwd=target)
+        before_fix = subprocess.run(
+            [python, "-B", "-m", "unittest", "test_reponaut_regression"], cwd=target,
+            env=env, capture_output=True, timeout=20, check=False,
+        )
+        if (before_fix.returncode != 1 or b"AssertionError" not in before_fix.stderr
+                or b"FAILED (failures=" not in before_fix.stderr):
+            raise RuntimeError("Regression test did not reproduce the expected failure")
+        call("git", "apply", "--exclude=test_reponaut_regression.py", patch, cwd=target)
         call(python, "-B", "-m", "unittest", "discover", cwd=target)
         print(name, "passed", report["patch"])
     call(cli, "audit")

@@ -23,6 +23,21 @@ def inspect_patch(
         raise ValueError("Patch digest mismatch")
     original = files[path].decode()
     patched = changes[path].decode()
+    allowed = {
+        "<": {"<="},
+        "<=": {"<"},
+        ">": {">="},
+        ">=": {">"},
+        "==": {"!="},
+        "!=": {"=="},
+        "//": {"%"},
+        "%": {"//"},
+        "+": {"-", "*"},
+        "-": {"+", "*"},
+        "*": {"+", "-"},
+    }
+    if report["candidate"] not in allowed.get(report["original"], set()):
+        raise ValueError("Unsupported operator substitution")
     tokens = tokenize.generate_tokens(io.StringIO(original).readline)
     positions = [
         t
@@ -48,7 +63,9 @@ class BoundaryRegression(unittest.TestCase):
     def test_contract(self):
         for value, expected in {spec["cases"]!r}:
             with self.subTest(value=value):
-                self.{assertion}(predicate(value), expected)
+                actual = predicate(value)
+                self.assertIs(type(actual), type(expected))
+                self.{assertion}(actual, expected)
 """
     if ast.dump(ast.parse(changes[REGRESSION])) != ast.dump(ast.parse(expected)):
         raise ValueError("Regression test deviates from contract")

@@ -48,7 +48,7 @@ jobs:
           docker pull python:3.13-slim
           image=$(docker inspect --format '{{ index .RepoDigests 0 }}' python:3.13-slim)
           reponaut check-sandbox --image "$image"
-          for sample in shop fees parcel cart; do
+          for sample in shop fees parcel cart tariff; do
             reponaut --json run "examples/$sample" --image "$image" > "$RUNNER_TEMP/report.json"
             python -c 'import json,sys; assert json.load(open(sys.argv[1]))["state"]=="PATCH_VERIFIED"' "$RUNNER_TEMP/report.json"
           done

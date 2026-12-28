@@ -6,7 +6,7 @@ import json
 import operator
 import re
 
-from .expressions import search
+from .expressions import FLIP, search
 from .oracle import observations
 from .store import Record, digest, encode
 
@@ -19,7 +19,6 @@ OPS = {
     ">=": operator.ge,
 }
 ARITH = {"+": operator.add, "-": operator.sub, "*": operator.mul}
-FLIP = {"==": "!=", "!=": "==", "<": "<=", "<=": "<", ">": ">=", ">=": ">"}
 
 
 def contract(raw: bytes) -> Record:
@@ -78,12 +77,11 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
         or args.kwonlyargs
         or args.posonlyargs
         or not body
-        or not isinstance(body[-1], ast.Return)
+        or not isinstance(body[-1], (ast.Return, ast.If))
     ):
         raise ValueError("Only simple single-argument return predicates supported")
     last = body[-1]
-    assert isinstance(last, ast.Return)
-    expr = last.value
+    expr = last.value if isinstance(last, ast.Return) else None
     snippet = ast.get_source_segment(source, expr) if expr else None
     match = re.fullmatch(
         re.escape(args.args[0].arg) + r"\s*(==|!=|<=?|>=?|[+*-])\s*(-?[0-9]{1,16})", snippet or ""
@@ -159,7 +157,9 @@ def assemble(
         "    def test_contract(self):\n"
         f"        for value, expected in {spec['cases']!r}:\n"
         "            with self.subTest(value=value):\n"
-        f"                self.{assertion}(predicate(value), expected)\n"
+        "                actual = predicate(value)\n"
+        "                self.assertIs(type(actual), type(expected))\n"
+        f"                self.{assertion}(actual, expected)\n"
     )
     ast.parse(test)
     changes = {path: updated.encode(), "test_reponaut_regression.py": test.encode()}

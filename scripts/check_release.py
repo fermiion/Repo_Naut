@@ -41,7 +41,7 @@ if results["docker"] == "PASS" and image:
 
     with tempfile.TemporaryDirectory() as state:
         check("policy", sys.executable, "-m", "reponaut", "check-sandbox", "--image", image)
-        for sample in ("shop", "parcel", "fees", "cart"):
+        for sample in ("shop", "parcel", "fees", "cart", "tariff"):
             check(
                 "worker_" + sample,
                 sys.executable,
