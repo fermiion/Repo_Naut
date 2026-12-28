@@ -64,3 +64,8 @@ jobs:
             reponaut --json run "examples/$sample" --image "$image" > "$RUNNER_TEMP/report.json"
             python -c 'import json,sys; assert json.load(open(sys.argv[1]))["state"]=="PATCH_VERIFIED"' "$RUNNER_TEMP/report.json"
           done
+          echo "Verifying a pinned historical integer precision defect"
+          curl --fail --silent --show-error --proto '=https' --retry 2 --max-time 30 --max-filesize 65536 \
+            -o "$RUNNER_TEMP/trailing_zeroes.py" \
+            https://raw.githubusercontent.com/TheAlgorithms/Python/0751a5acb92e8381c346a890c07fce4121b6f26d/maths/trailing_zeroes.py
+          python -m benchmarks.precision "$RUNNER_TEMP/trailing_zeroes.py" --image "$image"
