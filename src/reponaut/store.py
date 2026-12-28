@@ -31,7 +31,11 @@ class Store:
             raise ValueError("Keep the state directory outside the target")
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = sqlite3.connect(self.home / "state.db")
+        if self.db.execute("PRAGMA user_version").fetchone()[0] > 1:
+            self.db.close()
+            raise ValueError("State requires a newer RepoNaut")
         self.db.executescript("""
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, data TEXT);
         CREATE VIRTUAL TABLE IF NOT EXISTS symbols USING fts5(root UNINDEXED,path,name,kind,line UNINDEXED);
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,run TEXT,body TEXT,hash TEXT);
@@ -43,11 +47,35 @@ class Store:
         CREATE TABLE IF NOT EXISTS active(run TEXT PRIMARY KEY, cancelled INTEGER DEFAULT 0);
         CREATE INDEX IF NOT EXISTS run_events ON events(run, id);
         CREATE TABLE IF NOT EXISTS used(token TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS budget(day TEXT PRIMARY KEY, reserved INTEGER NOT NULL);
+        PRAGMA user_version = 1;
+        COMMIT;
         """)
 
-    def reserve_request(self) -> None:
+    def budget(self) -> Record:
+        day, used, reserved = self.db.execute("""
+            SELECT date('now'), COALESCE((SELECT count FROM attempts WHERE day=date('now')),0),
+            COALESCE((SELECT reserved FROM budget WHERE day=date('now')),0)
+        """).fetchone()
+        return {
+            "day_utc": day,
+            "attempts": used,
+            "reserved_microusd": reserved,
+            "daily_budget_microusd": self.settings.daily_budget_microusd,
+        }
+
+    def reserve_request(self, *, hosted: bool = False) -> None:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if hosted:
+                cap = self.settings.daily_budget_microusd
+                reserve = self.settings.hosted_request_microusd
+                if cap >= 0 and (not reserve or self.budget()["reserved_microusd"] + reserve > cap):
+                    raise ValueError("Hosted budget exceeded or per-request reservation missing")
+                self.db.execute(
+                    "INSERT INTO budget VALUES(date('now'),?) ON CONFLICT(day) DO UPDATE SET reserved=reserved+excluded.reserved",
+                    (reserve,),
+                )
             self.db.execute("INSERT OR IGNORE INTO attempts VALUES (date('now'),0)")
             updated = self.db.execute(
                 "UPDATE attempts SET count=count+1 WHERE day=date('now') AND count<?",

@@ -34,6 +34,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="compact machine-readable report")
     sub = p.add_subparsers(dest="command")
     register(sub)
+    sub.add_parser("budget", help="show UTC request and cost reservations")
     sub.add_parser("usage", help="aggregate reported token counts for accepted model responses")
     sub.add_parser("version", help="print version")
     sandbox = sub.add_parser("check-sandbox", help="probe Docker restrictions using a fixed test")
@@ -267,6 +268,8 @@ def dispatch(args: argparse.Namespace) -> Record | str:
                 (str(root), '"' + args.query.replace('"', '""') + '"'),
             )
             return {"matches": [dict(zip(("path", "name", "kind", "line"), r)) for r in rows]}
+        if cmd == "budget":
+            return store.budget()
         if cmd == "usage":
             return {"usage": store.usage()}
         if cmd == "audit":

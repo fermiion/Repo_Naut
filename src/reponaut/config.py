@@ -13,6 +13,11 @@ class Settings:
     image: str | None = None
     model: str | None = None
     daily_requests: int = 30
+    local_only: bool = False
+    local_fallback_model: str | None = None
+    daily_budget_microusd: int = -1
+    hosted_request_microusd: int = 0
+    response_tokens: int = 256
     cause_model: str | None = None
     repair_model: str | None = None
     tests_model: str | None = None
@@ -44,7 +49,15 @@ class Settings:
                 raise ValueError(f"{key} must be an integer between {low} and {high}")
             return value
 
+        local_only = data.get("local_only", False)
+        if type(local_only) is not bool:
+            raise ValueError("local_only must be a boolean")
         return cls(
+            local_only=local_only,
+            local_fallback_model=string("local_fallback_model", None),
+            daily_budget_microusd=integer("daily_budget_microusd", -1, -1, 10**9),
+            hosted_request_microusd=integer("hosted_request_microusd", 0, 0, 10**9),
+            response_tokens=integer("response_tokens", 256, 64, 1024),
             home=string("home", defaults.home) or defaults.home,
             image=string("image", None),
             model=string("model", None),
