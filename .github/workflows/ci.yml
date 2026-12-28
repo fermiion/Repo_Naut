@@ -24,12 +24,23 @@ jobs:
       - run: uv run --locked mypy src
       - run: uv run --locked python -m benchmarks.installed
       - run: uv run --locked pytest --cov=reponaut
+      - run: uv build --wheel --offline
+      - run: python scripts/check_secrets.py
+      - name: Check locked development dependencies
+        run: |
+          uv export --locked --no-emit-project --no-hashes -o "$RUNNER_TEMP/requirements.txt"
+          uv run --locked pip-audit --no-deps --disable-pip -r "$RUNNER_TEMP/requirements.txt"
+
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       matrix:
+        os: [ubuntu-latest]
         python: ["3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python: "3.13"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,6 +55,7 @@ jobs:
       - run: python -m benchmarks.evaluate examples/manifest.json
       - run: cd "$RUNNER_TEMP" && reponaut --version && reponaut --help
       - name: Exercise disposable worker on bundled fixture
+        if: runner.os == 'Linux'
         run: |
           docker pull python:3.13-slim
           image=$(docker inspect --format '{{ index .RepoDigests 0 }}' python:3.13-slim)
