@@ -32,3 +32,37 @@ python3 -m benchmarks.historical "$CASES"
 ```
 
 The evaluator checks the Git blob identity of each file. No upstream source is distributed here.
+
+## Pre-fix and post-fix comparison
+
+The existing RN003 rule flagged a nonempty tuple used as an assertion at line 43 of
+[ANGLE's Android test helper](https://github.com/google/angle/commit/3cabe8c25ad30b0761ee74bc4d9f455cb5ba84c7).
+The flag disappeared after the upstream correction. This case was selected by searching
+commit descriptions for tuple assertions. It checks detection of a known defect type.
+RepoNaut did not execute the external file, produce the upstream fix or submit a PR.
+
+From a local clone of google/angle containing both revisions, export ANGLE as the clone
+path. Run these commands from the RepoNaut checkout.
+
+```sh
+export CASES="$(mktemp -d)"
+git -C "$ANGLE" show 44a8184ba48c064c7a767742f737670657984d50:src/tests/py_utils/android_helper.py > "$CASES/old_android_helper.py"
+git -C "$ANGLE" show 3cabe8c25ad30b0761ee74bc4d9f455cb5ba84c7:src/tests/py_utils/android_helper.py > "$CASES/new_android_helper.py"
+python3 -m benchmarks.upstream "$CASES"
+```
+
+## Local acceptance record
+
+| Check | Observed outcome |
+|---|---|
+| CPython 3.12.16 and 3.13.15 | Offline installation and five fixture regressions passed on both interpreters |
+| Synthetic threshold pairs | 100 exact proposals and 100 correct abstentions |
+| Labelled manifest | Two exact proposals, two correct controls |
+| Installed source indexing | 229 Python files from packaging, pytest and hypothesis. All 229 cache hits on the second scan |
+| Historical sources | One matched assertion defect before a fix, one potential wraparound, two misses. No verified upstream repair |
+| GitHub and AI | Simulated provider and GitHub responses. No live writes or paid calls in these tests |
+| Worker policy and end-to-end Docker matrix | Pending for this revision. The local execution environment had no working Docker binary |
+
+The clean install script applies only the generated test to each disposable fixture, requires
+an assertion failure and then applies the proposed source change and runs the suite.
+This validates regression behavior on authored data independently of the Docker adapter.

@@ -26,3 +26,11 @@ Local storage is trusted. A crash after a remote write requires reconciliation b
 
 The CLI uses the standard library so installation and tests work offline. The workflow is
 synchronous and runs at most one worker per invocation. No daemon, queue or continuous watcher.
+
+The management module owns diagnostics, discovery lookups and cancellation requests.
+The expressions module uses a bounded AST interpreter, with no eval, imports or dynamic
+calls into the target. The independent reviewer checks both the allowed source operator
+change and the exact regression test structure. The policy module supplies a fixed
+preflight check that runs before each worker loads its payload. The reporting module
+renders Markdown from audited records and computes per-attempt metrics. A linked retry
+counts as a separate attempt. Rates with no observations are represented by JSON null.
