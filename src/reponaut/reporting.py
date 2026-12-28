@@ -34,6 +34,8 @@ def render(store: Store, run: str) -> str:
         "elapsed_seconds",
         "static_suspicions",
         "explanation",
+        "root_cause",
+        "derived_inputs",
         "original",
         "candidate",
         "authorization_scope",

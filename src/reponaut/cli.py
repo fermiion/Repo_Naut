@@ -128,6 +128,7 @@ def workflow(
         result["spec"] = previous["spec"]
         if "contract_source" in previous:
             result["contract_source"] = previous["contract_source"]
+            result["derived_inputs"] = previous.get("derived_inputs", [])
             result["failing_sources"] = previous.get("failing_sources", [])
 
     current: str | None = None
@@ -198,6 +199,7 @@ def workflow(
                 result["candidate_id"] = candidates[0]["id"]
                 result["spec"] = candidates[0]["spec"]
                 result["contract_source"] = candidates[0]["sources"]
+                result["derived_inputs"] = candidates[0]["derived_inputs"]
                 result["failing_sources"] = candidates[0]["failing_sources"]
             result["image"] = args.image
             save("INDEXED")

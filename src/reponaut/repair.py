@@ -6,6 +6,7 @@ import json
 import operator
 import re
 
+from . import numeric_loops
 from .expressions import FLIP, search
 from .oracle import observations
 from .store import Record, digest, encode
@@ -40,7 +41,7 @@ def contract(raw: bytes) -> Record:
             not isinstance(pair, list)
             or len(pair) != 2
             or type(pair[0]) is not int
-            or abs(pair[0]) > 2**53
+            or abs(pair[0]) > numeric_loops.MAX_INPUT
             or type(pair[1]) not in (bool, int)
             or abs(pair[1]) > 2**53
         ):
@@ -80,6 +81,13 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
         or not isinstance(body[-1], (ast.Return, ast.If))
     ):
         raise ValueError("Only simple single-argument return predicates supported")
+    if any(isinstance(stmt, ast.While) for stmt in body):
+        report, correction = numeric_loops.search(source, node, body, spec)
+        if correction is None:
+            return report, None
+        return assemble(files, spec, report, correction)
+    if any(abs(x) > 2**53 for x, _ in spec["cases"]):
+        raise ValueError("Large integer inputs require a supported numeric loop")
     last = body[-1]
     expr = last.value if isinstance(last, ast.Return) else None
     snippet = ast.get_source_segment(source, expr) if expr else None
@@ -217,6 +225,9 @@ def examples(files: dict[str, bytes]) -> list[Record]:
                 groups.setdefault((path, function_node.name), []).append(
                     (int(x), y, f"{path}:{function_node.lineno}")
                 )
+            observed = groups.get((path, function_node.name))
+            if observed:
+                observed.extend(numeric_loops.decimal_examples(function_node, observed))
     for (path, fn), items in sorted(groups.items()):
         if not 3 <= len(items) <= 512:
             continue
@@ -236,6 +247,9 @@ def examples(files: dict[str, bytes]) -> list[Record]:
                     "line": result["line"],
                     "explanation": result["explanation"],
                     "sources": sorted({origin for _, _, origin in items}),
+                    "derived_inputs": sorted(
+                        x for x, _, origin in items if origin.startswith("derived:")
+                    ),
                     "failing_sources": sorted(
                         {
                             origin
