@@ -130,3 +130,46 @@ class Permissions(unittest.TestCase):
                 )
                 stage.assert_called_once()
         self.assertFalse(self.writes)
+
+    def test_passing_job_can_have_deprecation_warning(self):
+        check = {
+            "id": 21,
+            "name": "unit",
+            "status": "completed",
+            "conclusion": "success",
+            "output": {"annotations_count": 1},
+        }
+        warning = {
+            "annotation_level": "warning",
+            "message": "Node.js 20 is deprecated.",
+            "path": ".github",
+        }
+        responses = [
+            {"state": "open", "head": {"sha": "tip"}, "html_url": "link"},
+            {"check_runs": [check]},
+            [],
+            [],
+            [],
+            [warning],
+        ]
+        with patch.object(github, "api", side_effect=responses) as requests:
+            report = github.monitor("source/demo", 1, details=True)
+        self.assertEqual(requests.call_args.args[1], "check-runs/21/annotations?per_page=20")
+        self.assertEqual(report["status"], "CHECKS_COMPLETE")
+        self.assertEqual(report["annotations"][0]["level"], "warning")
+        self.assertEqual(report["annotations"][0]["classification"], "DEPRECATION")
+        self.assertFalse(report["annotations_truncated"])
+
+    def test_annotation_budget_keeps_failed_jobs_first(self):
+        checks = [
+            {"id": i, "name": "lint", "conclusion": "success", "output": {"annotations_count": 32}}
+            for i in range(7)
+        ]
+        checks.append({"id": 100, "name": "build", "conclusion": "failure"})
+        with patch.object(
+            github, "api", side_effect=[[], [], [{"message": "Test failure"}], [], [], [], []]
+        ) as api:
+            report = github.feedback("source/demo", 1, checks, [])
+        self.assertEqual(api.call_count, 7)
+        self.assertEqual(report["annotations"][0]["check"], "build")
+        self.assertTrue(report["annotations_truncated"])

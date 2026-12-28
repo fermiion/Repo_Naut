@@ -54,6 +54,7 @@ def classify(text: str) -> str:
             "INFRASTRUCTURE",
             r"\b(?:runner unavailable|network|rate limit|connection timed out|no space left|502 bad gateway)\b",
         ),
+        ("DEPRECATION", r"\b(?:deprecated|deprecation|end of life)\b"),
         ("TEST", r"\b(?:assertionerror|test|tests|pytest|unittest|regression)\b"),
         ("QUALITY", r"\b(?:ruff|mypy|lint|formatting|type checking)\b"),
         ("DOCUMENTATION", r"\b(?:docs?|documentation|readme)\b"),
@@ -81,22 +82,36 @@ def feedback(repo: str, number: int, checks: list[Record], reviews: list[Record]
             }
         )
     annotations = []
-    for check in [
-        c for c in checks if c.get("conclusion") in ("failure", "timed_out", "action_required")
-    ][:5]:
-        for note in pages(repo, f"check-runs/{int(check['id'])}/annotations")[:20]:
+    # Always prioritize failures, but passing jobs can carry important warnings.
+    failures = {"failure", "timed_out", "action_required", "startup_failure"}
+    selected = [c for c in checks if c.get("conclusion") in failures]
+    selected.extend(
+        c
+        for c in checks
+        if c.get("conclusion") not in failures
+        and (c.get("output") or {}).get("annotations_count", 0)
+    )
+    for check in selected[:5]:
+        entries = api(repo, f"check-runs/{int(check['id'])}/annotations?per_page=20")
+        if not isinstance(entries, list):
+            raise TypeError("Invalid check annotation response")
+        for note in entries[:20]:
+            message = str(note.get("message") or "")
             annotations.append(
                 {
                     "check": check["name"],
-                    "classification": classify(note["message"]),
+                    "level": note.get("annotation_level"),
+                    "classification": classify(message),
                     "path": note.get("path"),
                     "line": note.get("start_line"),
-                    "excerpt": note["message"][:400],
+                    "excerpt": message[:400],
                 }
             )
     return {
         "comments": notes,
         "annotations": annotations,
+        "annotations_truncated": len(selected) > 5
+        or any((c.get("output") or {}).get("annotations_count", 0) > 20 for c in selected[:5]),
         "stop_requested": any(n["classification"] == "STOP" for n in notes),
     }
 

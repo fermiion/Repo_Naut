@@ -63,7 +63,7 @@ overrides the state location. --version and --help work without initializing sto
 | stage ID --github REPO --branch reponaut/NAME | Preview a new branch and commit on a writable matching base. |
 | contribute ID --github REPO --branch reponaut/NAME | Preview a draft PR. Add --fork USER/REPO for a verified direct fork. |
 | publish --approve HASH, revoke HASH | Consume a single plan to publish or permanently invalidate it. |
-| monitor REPO NUMBER --details --polls 3 | Read checks, reviews, issue and inline comments, and failed check annotations. Stop on a stop request, changed head, closed PR or a completed decision. |
+| monitor REPO NUMBER --details --polls 3 | Read checks, reviews, issue and inline comments, and check annotations, including warnings on passing jobs. Failures take priority, with up to 20 annotations for each of five checks. Stop on a stop request, changed head, closed PR or a completed decision. |
 
 ## Configuration and recovery
 
