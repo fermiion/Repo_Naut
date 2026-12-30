@@ -3,9 +3,11 @@
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 from typing import Any
 
+from .security import redact_secrets
 from .store import Record, Store, digest, encode
 
 PROVIDERS = {
@@ -18,7 +20,22 @@ PROVIDERS = {
         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         "GEMINI_API_KEY",
     ),
+    "openai_compatible": ("", "OPENAI_COMPATIBLE_API_KEY"),
 }
+
+
+def _compatible_url(configured: str | None) -> str:
+    if not configured:
+        raise ValueError("openai_compatible requires openai_base_url in operator settings")
+    parsed = urllib.parse.urlsplit(configured)
+    if parsed.username or parsed.password or not parsed.hostname:
+        raise ValueError("Invalid openai_base_url")
+    host = parsed.hostname.lower()
+    loopback = host in {"127.0.0.1", "localhost", "::1"}
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and loopback):
+        raise ValueError("openai_base_url must use https (or http on loopback)")
+    base = configured.rstrip("/")
+    return base if base.endswith("/chat/completions") else base + "/chat/completions"
 
 
 PROMPT_VERSION = "2"
@@ -74,11 +91,13 @@ def review(
             facts["cases"] = [
                 {k: v for k, v in case.items() if k != "after"} for case in facts["cases"]
             ]
-    messages = [{"role": "user", "content": prompt + encode(facts).decode()}]
+    messages = [{"role": "user", "content": redact_secrets(prompt + encode(facts).decode())}]
     local = provider == "ollama"
     if provider not in PROVIDERS:
         raise ValueError("Unknown advisory provider")
     url, credential = PROVIDERS[provider]
+    if provider == "openai_compatible":
+        url = _compatible_url(store.settings.openai_base_url)
     body = {"model": model, "messages": messages, "stream": False}
     headers = {"Content-Type": "application/json"}
     if local:
@@ -133,6 +152,7 @@ def review(
             or len(data["reason"]) > 1024
         ):
             raise ValueError("Invalid advisory response")
+        data["reason"] = redact_secrets(data["reason"])
     except (KeyError, TypeError, IndexError) as exc:
         raise ValueError("Malformed provider response") from exc
     usage = answer.get("usage", {})

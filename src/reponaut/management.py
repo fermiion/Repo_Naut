@@ -30,6 +30,7 @@ def register(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
         ("models", ("list", "test")),
         ("sandbox", ("check",)),
         ("cache", ("clear",)),
+        ("storage", ("status",)),
         ("defects", ("list", "inspect")),
     ]:
         group = sub.add_parser(name).add_subparsers(dest="action", required=True)
@@ -121,6 +122,26 @@ def manage(args: argparse.Namespace, store: Store) -> Record:
             count = store.db.execute("DELETE FROM cache").rowcount
             store.db.execute("DELETE FROM symbols")
         return {"cleared": count, "audit_preserved": True}
+    if cmd == "storage":
+        db_path = store.home / "state.db"
+        db_bytes = db_path.stat().st_size if db_path.is_file() else 0
+        artifact_count = 0
+        artifact_bytes = 0
+        for child in store.home.iterdir():
+            if len(child.name) == 64 and child.is_file():
+                artifact_count += 1
+                artifact_bytes += child.stat().st_size
+        cache_rows = store.db.execute("SELECT count(*) FROM cache").fetchone()[0]
+        event_rows = store.db.execute("SELECT count(*) FROM events").fetchone()[0]
+        return {
+            "home": str(store.home),
+            "database_bytes": db_bytes,
+            "artifacts": artifact_count,
+            "artifact_bytes": artifact_bytes,
+            "total_bytes": db_bytes + artifact_bytes,
+            "cache_entries": cache_rows,
+            "audit_events": event_rows,
+        }
     if cmd == "defects":
         return discovery(store, args)
     if cmd == "models":

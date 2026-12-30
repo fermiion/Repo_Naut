@@ -130,21 +130,59 @@ def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, by
     scores = {
         op: sum(operations[op](x, boundary) != y for x, y in cases.items()) for op in alternatives
     }
-    report["candidate_mismatches"] = scores
     matches = [op for op in alternatives if scores[op] == 0]
-    if len(matches) != 1:
+    if len(matches) == 1:
+        new = matches[0]
+        report["candidate_mismatches"] = scores
+        report["candidate"] = new
+        for item in observations:
+            item["after"] = operations[new](item["input"], boundary)
+        replace_text = new
+        token_start = expr.col_offset + len(snippet[: match.start(1)].encode())
+        token_old = old
+    elif not matches:
+        # Fallback: check unique literal off-by-one (+/- 1) constant adjustment.
+        const_scores: dict[str, int] = {}
+        const_matches: list[int] = []
+        for delta in (-1, 1):
+            alt_boundary = boundary + delta
+            if abs(alt_boundary) > 2**53:
+                continue
+            if (
+                not arithmetic
+                and not {alt_boundary - 1, alt_boundary, alt_boundary + 1} <= cases.keys()
+            ):
+                continue
+            errs = sum(operations[old](x, alt_boundary) != y for x, y in cases.items())
+            const_scores[f"{boundary}->{alt_boundary}"] = errs
+            if errs == 0:
+                const_matches.append(alt_boundary)
+        report["candidate_mismatches"] = {**scores, **const_scores}
+        if len(const_matches) != 1:
+            return (
+                dict(report, state="INCONCLUSIVE", reason="No unique supported correction"),
+                None,
+            )
+        new_boundary = const_matches[0]
+        report["family"] = "off_by_one"
+        report["original"] = str(boundary)
+        report["candidate"] = str(new_boundary)
+        for item in observations:
+            item["after"] = operations[old](item["input"], new_boundary)
+        replace_text = str(new_boundary)
+        token_start = expr.col_offset + len(snippet[: match.start(2)].encode())
+        token_old = match[2]
+    else:
+        report["candidate_mismatches"] = scores
         return dict(report, state="INCONCLUSIVE", reason="No unique supported correction"), None
-    new = matches[0]
-    report["candidate"] = new
-    for item in observations:
-        item["after"] = operations[new](item["input"], boundary)
     lines = source.splitlines(keepends=True)
     row = expr.lineno - 1
-    at = expr.col_offset + len(snippet[: match.start(1)].encode())
     line = lines[row].encode()
-    if line[at : at + len(old)] != old.encode():
+    if line[token_start : token_start + len(token_old)] != token_old.encode():
         raise ValueError("Comparison position mismatch")
-    lines[row] = (line[:at] + new.encode() + line[at + len(old) :]).decode()
+    lines[row] = (
+        line[:token_start] + replace_text.encode() + line[token_start + len(token_old) :]
+    ).decode()
     updated = "".join(lines)
     return assemble(files, spec, report, updated)
 
@@ -192,8 +230,44 @@ def assemble(
         patch=digest(diff.encode()),
         contract_hash=digest(encode(spec)),
         diff=diff,
+        root_cause=build_root_cause(report),
     )
     return report, changes
+
+
+def build_root_cause(report: Record) -> Record:
+    """Summarize symptom vs root cause from static model evidence."""
+    mechanisms = {
+        "boundary": "Strict versus inclusive comparison boundary mismatch",
+        "equality": "Reversed equality/inequality comparison operator",
+        "arithmetic": "Incorrect arithmetic operator in integer expression",
+        "off_by_one": "Literal comparison or offset constant shifted by one",
+        "conditional": "Single-operator defect in conditional predicate or branch",
+        "expression": "Single-operator defect in bounded integer expression",
+    }
+    family = str(report.get("family", "expression"))
+    symptoms = [
+        {"input": c["input"], "expected": c["expected"], "observed": c["before"]}
+        for c in report.get("cases", [])
+        if c["before"] != c["expected"]
+    ]
+    raw_scores = report.get("candidate_mismatches") or {}
+    top_alternatives = sorted(raw_scores.items(), key=lambda kv: (kv[1], kv[0]))[:3]
+    return {
+        "mechanism": mechanisms.get(family, "Single-token defect in bounded function"),
+        "category": family,
+        "fault_location": {
+            "file": report.get("file"),
+            "function": report.get("function"),
+            "line": report.get("line"),
+            "original": report.get("original"),
+            "candidate": report.get("candidate"),
+        },
+        "symptom": symptoms[:5],
+        "symptom_count": len(symptoms),
+        "alternatives_evaluated": len(raw_scores),
+        "top_alternatives": [{"change": k, "mismatches": v} for k, v in top_alternatives],
+    }
 
 
 def examples(files: dict[str, bytes]) -> list[Record]:
@@ -245,6 +319,7 @@ def examples(files: dict[str, bytes]) -> list[Record]:
                 {
                     "spec": spec,
                     "line": result["line"],
+                    "family": result.get("family", "expression"),
                     "explanation": result["explanation"],
                     "sources": sorted({origin for _, _, origin in items}),
                     "derived_inputs": sorted(
@@ -266,10 +341,28 @@ def examples(files: dict[str, bytes]) -> list[Record]:
 
 
 def ranked(files: dict[str, bytes], snapshot: str) -> list[Record]:
-    """Rank by distinct failing evidence locations, then contract size."""
+    """Rank by distinct failing evidence locations, then contract size, with transparent scoring."""
     candidates = examples(files)
     for item in candidates:
         item["id"] = digest(encode([snapshot, item["spec"]]))[:24]
         item["failing_locations"] = len(item["failing_sources"])
         item["case_count"] = len(item["spec"]["cases"])
+        loc_score = min(40.0, item["failing_locations"] * 20.0)
+        cov_score = min(30.0, item["case_count"] * 5.0)
+        scope_score = 20.0
+        repro_score = 10.0
+        item["score_breakdown"] = {
+            "evidence_locations": loc_score,
+            "case_coverage": cov_score,
+            "scope_minimality": scope_score,
+            "static_reproducibility": repro_score,
+        }
+        item["ranking_score"] = round(loc_score + cov_score + scope_score + repro_score, 1)
+        item["confidence"] = round(
+            min(0.95, 0.55 + 0.1 * item["failing_locations"] + 0.03 * min(item["case_count"], 5)), 2
+        )
+        item["category"] = item.get("family", "expression")
+        item["severity"] = (
+            "medium" if item["category"] in {"boundary", "equality", "off_by_one"} else "high"
+        )
     return sorted(candidates, key=lambda c: (-c["failing_locations"], -c["case_count"], c["id"]))

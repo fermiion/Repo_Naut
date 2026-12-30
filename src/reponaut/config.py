@@ -21,6 +21,7 @@ class Settings:
     cause_model: str | None = None
     repair_model: str | None = None
     tests_model: str | None = None
+    openai_base_url: str | None = None
     timeout: int = 60
     max_output: int = 262144
 
@@ -65,6 +66,7 @@ class Settings:
             cause_model=string("cause_model", None),
             repair_model=string("repair_model", None),
             tests_model=string("tests_model", None),
+            openai_base_url=string("openai_base_url", None),
             timeout=integer("timeout", defaults.timeout, 1, 120),
             max_output=integer("max_output", defaults.max_output, 1024, 262144),
         )

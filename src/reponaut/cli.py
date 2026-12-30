@@ -18,7 +18,7 @@ from .isolation import probe
 from .lifecycle import validate
 from .management import manage, register, shorthand
 from .repair import contract, propose, ranked
-from .reporting import metrics, render
+from .reporting import format_summary, metrics, render
 from .reviewer import inspect_patch
 from .runner import verify
 from .store import Record, Store, encode
@@ -44,6 +44,7 @@ def parser() -> argparse.ArgumentParser:
     for name, help_text in [
         ("analyze", "index Python files and dependencies"),
         ("discover", "rank unverified correctness findings"),
+        ("security-scan", "list security-sensitive findings for responsible disclosure"),
         ("search", "search indexed symbols"),
         ("repair", "prepare a contract-based patch"),
         ("run", "prepare and verify a patch in Docker"),
@@ -66,7 +67,7 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--image", help="preloaded Python image pinned by digest")
             if name == "run":
                 cmd.add_argument("--mode", choices=["autonomous"], default="autonomous")
-    for name in ["report", "resume", "verify", "audit", "stage", "contribute", "patch"]:
+    for name in ["report", "summary", "resume", "verify", "audit", "stage", "contribute", "patch"]:
         cmd = sub.add_parser(name)
         if name != "audit":
             cmd.add_argument("run")
@@ -209,6 +210,10 @@ def workflow(
                 raise ValueError("Changed repair requires a fresh run")
             result.update(proposal)
             if changes:
+                if isinstance(proposal.get("root_cause"), dict):
+                    proposal["root_cause"]["affected_dependents"] = report.get(
+                        "dependents", {}
+                    ).get(spec["file"], [])
                 if (
                     previous
                     and previous.get("review_requested")
@@ -277,8 +282,33 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             args.model = args.model or settings.model
     store = Store(args.home or settings.home, root, settings)
     try:
-        if cmd in {"init", "doctor", "config", "cache", "models", "defects", "status", "cancel"}:
+        if cmd in {
+            "init",
+            "doctor",
+            "config",
+            "cache",
+            "storage",
+            "models",
+            "defects",
+            "status",
+            "cancel",
+        }:
             return manage(args, store)
+        if cmd == "security-scan":
+            if root is None:
+                raise ValueError("Repository path required")
+            report, _ = scan(root, store)
+            security_items = [f for f in report["findings"] if f.get("responsible_disclosure")]
+            return {
+                "root": str(root),
+                "snapshot": report["snapshot"],
+                "security_findings": security_items,
+                "count": len(security_items),
+                "notice": (
+                    "Follow the repository's responsible disclosure policy (SECURITY.md). "
+                    "Do not publish unpatched security issues automatically."
+                ),
+            }
         if cmd == "search":
             rows = store.db.execute(
                 "SELECT path,name,kind,line FROM symbols WHERE root=? AND symbols MATCH ? LIMIT 100",
@@ -329,7 +359,9 @@ def dispatch(args: argparse.Namespace) -> Record | str:
                 if status["status"] != "WAITING" or attempt + 1 == args.polls:
                     return status
             raise ValueError("Invalid poll count")
-        if cmd in ("report", "patch", "stage", "contribute", "resume", "verify"):
+        if cmd in ("report", "summary", "patch", "stage", "contribute", "resume", "verify"):
+            if cmd == "summary":
+                return format_summary(store, args.run)
             if cmd == "report" and args.markdown:
                 return render(store, args.run)
             prior = store.latest(args.run)
@@ -375,7 +407,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         output = dispatch(args)
         if isinstance(output, str):
-            sys.stdout.buffer.write(output.encode())
+            if hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(output.encode())
+            else:
+                sys.stdout.write(output)
             return 0
         if args.json:
             print(encode(output).decode())

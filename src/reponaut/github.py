@@ -116,6 +116,40 @@ def feedback(repo: str, number: int, checks: list[Record], reviews: list[Record]
     }
 
 
+def recommend_follow_up(status: str, failed: list[str], extra: Record) -> Record:
+    """Classify next safe operator action from monitoring results without mutating remotes."""
+    if status == "STOP_REQUESTED":
+        return {"action": "stop", "reason": "Maintainer requested automation to stop"}
+    if status == "CLOSED":
+        return {"action": "stop", "reason": "Pull request is closed"}
+    if status == "CHECKS_COMPLETE":
+        return {"action": "none", "reason": "All reported checks completed cleanly"}
+    if status == "WAITING":
+        return {"action": "wait", "reason": "Checks are still pending"}
+    labels = {
+        *(n["classification"] for n in extra.get("annotations", [])),
+        *(n["classification"] for n in extra.get("comments", [])),
+    }
+    labels.discard("UNCLASSIFIED")
+    if failed and labels == {"INFRASTRUCTURE"}:
+        return {
+            "action": "investigate_infra",
+            "reason": "Failures appear infrastructure-related; avoid speculative code edits",
+            "categories": sorted(labels),
+        }
+    if labels & {"TEST", "QUALITY", "DOCUMENTATION", "DEPRECATION"}:
+        return {
+            "action": "prepare_follow_up",
+            "reason": "Review findings and prepare a verified follow-up patch in isolation",
+            "categories": sorted(labels),
+        }
+    return {
+        "action": "manual_review",
+        "reason": "Insufficient automated classification for follow-up action",
+        "categories": sorted(labels),
+    }
+
+
 def monitor(repo: str, number: int, *, details: bool = False) -> Record:
     if number < 1:
         raise ValueError("Invalid pull request")
@@ -147,6 +181,9 @@ def monitor(repo: str, number: int, *, details: bool = False) -> Record:
         extra = feedback(repo, number, checks, reviews)
         if extra["stop_requested"]:
             status = "STOP_REQUESTED"
+        extra["follow_up"] = recommend_follow_up(status, failed, extra)
+    elif details:
+        extra["follow_up"] = recommend_follow_up(status, failed, {})
     return {
         **extra,
         "url": pr["html_url"],

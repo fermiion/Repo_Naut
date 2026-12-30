@@ -2,6 +2,7 @@
 
 import json
 
+from .security import redact_secrets
 from .store import Record, Store, encode
 
 
@@ -80,13 +81,31 @@ def render(store: Store, run: str) -> str:
                 "A reproduced test failure normally returns 1. The final state records whether all checks passed.",
             ]
         )
+    if "root_cause" in record and isinstance(record["root_cause"], dict):
+        rc = record["root_cause"]
+        lines.extend(
+            [
+                "",
+                "## Root cause analysis",
+                "",
+                f"- Mechanism: {rc.get('mechanism', 'unknown')}",
+                f"- Alternatives evaluated: {rc.get('alternatives_evaluated', 0)}",
+                f"- Failing witnesses: {rc.get('symptom_count', 0)}",
+            ]
+        )
+        dependents = rc.get("affected_dependents")
+        if dependents:
+            lines.append(f"- Affected dependents: {', '.join(str(d) for d in dependents)}")
     if "findings" in record:
+        sec_count = sum(1 for f in record["findings"] if f.get("responsible_disclosure"))
         lines.extend(
             [
                 "",
                 "## Discovery",
                 "",
                 f"Static suspicions {len(record['findings'])}",
+                "",
+                f"Security-sensitive findings (responsible disclosure) {sec_count}",
                 "",
                 f"Repair candidates {len(record.get('contract_candidates', []))}",
             ]
@@ -101,7 +120,36 @@ def render(store: Store, run: str) -> str:
             "",
         ]
     )
-    return "\n".join(lines)
+    return redact_secrets("\n".join(lines))
+
+
+def format_summary(store: Store, run: str) -> str:
+    """Compact human-readable terminal summary for a workflow run."""
+    history = store.audit(run)["events"]
+    record: Record = json.loads(store.get(history[-1]["ref"]))
+    out = [
+        f"RepoNaut run {run}",
+        f"  Operation : {record.get('operation', 'unknown')}",
+        f"  State     : {record.get('state', 'unknown')}",
+    ]
+    if record.get("root"):
+        out.append(f"  Target    : {record['root']}")
+    if record.get("file"):
+        out.append(
+            f"  Location  : {record['file']}:{record.get('line', '?')} ({record.get('function', '?')})"
+        )
+    if record.get("explanation"):
+        out.append(f"  Evidence  : {record['explanation']}")
+    if isinstance(record.get("root_cause"), dict):
+        out.append(f"  Root cause: {record['root_cause'].get('mechanism', 'unknown')}")
+    if record.get("patch"):
+        out.append(f"  Patch hash: {record['patch']}")
+    if record.get("reason"):
+        out.append(f"  Reason    : {record['reason']}")
+    out.append(f"  Stages    : {' -> '.join(e['state'] for e in history)}")
+    if "elapsed_seconds" in record:
+        out.append(f"  Duration  : {record['elapsed_seconds']}s")
+    return redact_secrets("\n".join(out) + "\n")
 
 
 def metrics(store: Store) -> Record:
