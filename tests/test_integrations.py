@@ -156,3 +156,28 @@ class Integrations(unittest.TestCase):
             response = github.publish(self.store, plan["approval"])
             self.assertEqual(response["head"], "newhead")
             self.assertEqual(self.posted, ["git/trees", "git/commits", "git/refs"])
+
+    def test_fork_bound_to_approval(self):
+        meta = {
+            "id": 2,
+            "full_name": "user/repo",
+            "parent": {"id": 1},
+            "fork": True,
+            "owner": {"login": "user"},
+            "archived": False,
+        }
+
+        def fake(repo, path, payload=None):
+            if repo == "user/repo" and not path:
+                return meta
+            return self.api(repo, path, payload)
+
+        with patch.object(github, "api", fake):
+            plan = github.prepare(
+                self.store, self.result, "owner/repo", "reponaut/test", "user/repo"
+            )
+            self.assertEqual(plan["plan"]["request"]["head"], "user:reponaut/test")
+            meta["parent"] = {"id": 3}
+            with self.assertRaisesRegex(ValueError, "fork"):
+                github.publish(self.store, plan["approval"])
+            self.assertFalse(self.posted)

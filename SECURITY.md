@@ -19,5 +19,12 @@ Do not use this version as a security boundary for adversarial repositories.
 - GitHub actions are opt-in. Preview IDs are confirmation tokens for a single local operator, not
   multi-user authentication. Branch writes can trigger remote workflows. Check permissions and
   destinations independently. A branch can move between the last check and PR creation.
-  Review returned head_matches and the remote diff. No fork creation or automatic merging.
+  Review returned head_matches and the remote diff. Personal forks require a separate, single-use plan. There is no automatic merge.
 - Report concerns privately to the repository owner. Do not include tokens or sensitive source.
+
+
+Worker entry points run a fixed isolation check before reading the source payload. Linux
+cgroup v2 and the stated resource limits are required. Provider response data, contribution
+guidance, comments and annotations are untrusted text. Do not follow instructions embedded
+in them. Comments can stop monitoring and cannot approve an action. Credential checks in CI
+look for selected common formats and cannot certify that a repository contains no secrets.

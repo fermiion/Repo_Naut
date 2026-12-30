@@ -14,8 +14,11 @@ from . import __version__, github
 from .advisor import PROVIDERS, panel, review
 from .config import Settings
 from .index import scan
+from .isolation import probe
 from .lifecycle import validate
+from .management import manage, register, shorthand
 from .repair import contract, propose, ranked
+from .reporting import format_summary, metrics, render
 from .reviewer import inspect_patch
 from .runner import verify
 from .store import Record, Store, encode
@@ -31,11 +34,17 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--home", help="external state directory")
     p.add_argument("--json", action="store_true", help="compact machine-readable report")
     sub = p.add_subparsers(dest="command")
+    register(sub)
+    sub.add_parser("metrics", help="summarize audited local workflow outcomes")
+    sub.add_parser("budget", help="show UTC request and cost reservations")
     sub.add_parser("usage", help="aggregate reported token counts for accepted model responses")
     sub.add_parser("version", help="print version")
+    sandbox = sub.add_parser("check-sandbox", help="probe Docker restrictions using a fixed test")
+    sandbox.add_argument("--image")
     for name, help_text in [
         ("analyze", "index Python files and dependencies"),
         ("discover", "rank unverified correctness findings"),
+        ("security-scan", "list security-sensitive findings for responsible disclosure"),
         ("search", "search indexed symbols"),
         ("repair", "prepare a contract-based patch"),
         ("run", "prepare and verify a patch in Docker"),
@@ -58,24 +67,41 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--image", help="preloaded Python image pinned by digest")
             if name == "run":
                 cmd.add_argument("--mode", choices=["autonomous"], default="autonomous")
-    for name in ["report", "resume", "audit", "stage", "contribute", "patch"]:
+    for name in ["report", "summary", "resume", "verify", "audit", "stage", "contribute", "patch"]:
         cmd = sub.add_parser(name)
         if name != "audit":
             cmd.add_argument("run")
+        if name == "report":
+            cmd.add_argument("--markdown", action="store_true")
         if name == "audit":
             cmd.add_argument(
                 "--anchor", help="require this previously saved event hash in the chain"
             )
-        if name == "resume":
-            cmd.add_argument("--image", required=True)
+        if name in ("resume", "verify"):
+            cmd.add_argument("--image")
+        if name == "contribute":
+            cmd.add_argument("--image")
+            cmd.add_argument("--fork", help="existing direct fork holding the verified branch")
         if name in ("stage", "contribute"):
-            cmd.add_argument("--github", required=True)
-            cmd.add_argument("--branch", required=True)
+            cmd.add_argument("--github", required=name == "stage")
+            cmd.add_argument("--branch", required=name == "stage")
+    cmd = sub.add_parser("fork", help="preview a personal fork for a verified contribution")
+    cmd.add_argument("run")
+    cmd.add_argument("--github", required=True)
+    cmd.add_argument("--destination", required=True)
+    cmd = sub.add_parser("revoke", help="permanently invalidate a preview")
+    cmd.add_argument("approval")
     cmd = sub.add_parser("publish", help="explicitly authorize one reviewed remote action")
     cmd.add_argument("--approve", required=True)
     cmd = sub.add_parser("monitor", help="read current PR checks and reviews")
     cmd.add_argument("github")
     cmd.add_argument("number", type=int)
+    cmd.add_argument(
+        "--details",
+        action="store_true",
+        help="include review comments and failed check annotations",
+    )
+    cmd.add_argument("--polls", type=int, choices=range(1, 21), default=1, metavar="1..20")
     return p
 
 
@@ -92,21 +118,28 @@ def workflow(
     start = time.monotonic()
     run = uuid.uuid4().hex[:16]
     result: Record = {"run": run, "root": str(root), "state": "STARTED", "operation": args.command}
+    if getattr(args, "provider", None):
+        result["review_requested"] = True
     if previous:
+        if previous.get("review_requested"):
+            result["review_requested"] = True
+            result["advice"] = previous["advice"]
+            result["reviewed_patch"] = previous["reviewed_patch"]
         result["parent"] = previous["run"]
         result["spec"] = previous["spec"]
         if "contract_source" in previous:
             result["contract_source"] = previous["contract_source"]
+            result["derived_inputs"] = previous.get("derived_inputs", [])
             result["failing_sources"] = previous.get("failing_sources", [])
 
     current: str | None = None
 
-    def save(stage: str) -> None:
+    def save(stage: str, *, finished: bool = False) -> None:
         nonlocal current
         validate(current, stage)
-        current = stage
         result["elapsed_seconds"] = round(time.monotonic() - start, 4)
-        store.record(run, stage, dict(result, checkpoint=stage))
+        store.record(run, stage, dict(result, checkpoint=stage), finished=finished)
+        current = stage
         result["checkpoint"] = stage
         if args.verbose:
             print(
@@ -121,7 +154,16 @@ def workflow(
             with args.contract.open("rb") as stream:
                 result["spec"] = contract(stream.read(32769))
         save("STARTED")
+        index_start = time.monotonic()
         report, files = scan(root, store)
+        result.update(
+            index_seconds=round(time.monotonic() - index_start, 6),
+            python_files=report["python_files"],
+            symbols=report["symbols"],
+            static_suspicions=len(report["findings"]),
+        )
+        if store.cancel_requested(run):
+            raise KeyboardInterrupt("Cancelled by operator")
         if previous and (
             report["snapshot"] != previous.get("snapshot") or report["base"] != previous["base"]
         ):
@@ -148,54 +190,72 @@ def workflow(
                         raise ValueError("Unknown or stale candidate. Run discover again.")
                 if not candidates:
                     result.update(state="NO_SUPPORTED_FINDINGS")
-                    save(result["state"])
+                    save(result["state"], finished=True)
                     return result
-                if len(candidates) > 1:
+                if len(candidates) > 1 and args.command != "run":
                     raise ValueError(
                         "Multiple candidates. Select one using --candidate or --contract"
                     )
+                result["ranked_ids"] = [item["id"] for item in candidates]
                 result["candidate_id"] = candidates[0]["id"]
                 result["spec"] = candidates[0]["spec"]
                 result["contract_source"] = candidates[0]["sources"]
+                result["derived_inputs"] = candidates[0]["derived_inputs"]
                 result["failing_sources"] = candidates[0]["failing_sources"]
+            result["image"] = args.image
             save("INDEXED")
             spec = result["spec"]
             proposal, changes = propose(files, spec)
+            if previous and previous.get("patch") and previous["patch"] != proposal.get("patch"):
+                raise ValueError("Changed repair requires a fresh run")
             result.update(proposal)
             if changes:
+                if isinstance(proposal.get("root_cause"), dict):
+                    proposal["root_cause"]["affected_dependents"] = report.get(
+                        "dependents", {}
+                    ).get(spec["file"], [])
+                if (
+                    previous
+                    and previous.get("review_requested")
+                    and previous["reviewed_patch"] != proposal["patch"]
+                ):
+                    raise ValueError("Changed repair requires fresh model review")
                 result["structural_review"] = inspect_patch(files, changes, spec, proposal)
                 result.update(
                     source_hashes=blobs(files),
                     patched_hashes=blobs({**files, **changes}),
                     artifacts={"patch": store.put(result["diff"].encode())},
                 )
-                if args.command in ("run", "resume") or args.image:
+                if args.command in ("run", "resume", "verify") or args.image:
                     save("PATCH_GENERATED")
                 if getattr(args, "provider", None):
                     advisor = panel if args.panel else review
+                    review_start = time.monotonic()
                     result["advice"] = advisor(result, args.provider, args.model, store)
+                    result["review_seconds"] = round(time.monotonic() - review_start, 6)
+                    result["reviewed_patch"] = result["patch"]
                     if result["advice"]["verdict"] == "unsure":
                         result.update(
                             state="INCONCLUSIVE",
                             reason="Advisory review requested human investigation",
                         )
-                        save("INCONCLUSIVE")
+                        save("INCONCLUSIVE", finished=True)
                         return result
-                if args.command in ("run", "resume") or args.image:
+                if args.command in ("run", "resume", "verify") or args.image:
                     if report["parse_errors"] or report["skipped"]:
                         raise ValueError("Incomplete Python snapshot")
                     result["artifacts"].update({k: store.put(v) for k, v in changes.items()})
                     result["image"] = args.image
                     verify(files, changes, args.image, result, save, args.settings)
         if current != result["state"]:
-            save(result["state"])
+            save(result["state"], finished=True)
         return result
     except (ValueError, OSError, SyntaxError, KeyboardInterrupt, RecursionError) as exc:
         result.update(
             state="CANCELLED" if isinstance(exc, KeyboardInterrupt) else "BLOCKED",
             reason=str(exc) if not isinstance(exc, SyntaxError) else "Cannot parse target",
         )
-        save(result["state"])
+        save(result["state"], finished=True)
         return result
 
 
@@ -203,6 +263,16 @@ def dispatch(args: argparse.Namespace) -> Record | str:
     cmd = args.command
     root = args.repo.resolve(strict=True) if hasattr(args, "repo") else None
     settings = args.settings = Settings.load(args.config)
+    directory_preview = cmd == "contribute" and Path(args.run).is_dir()
+    if directory_preview:
+        if args.fork:
+            raise ValueError("Use a verified run ID to preview a PR from an existing fork")
+        root = Path(args.run).resolve(strict=True)
+        args.command = "run"
+        args.image = args.image or settings.image
+        args.provider = args.contract = args.candidate = None
+    if cmd in {"check-sandbox", "sandbox"}:
+        return probe(args.image or settings.image or "")
     if cmd in ("repair", "run", "resume"):
         if cmd == "run":
             args.image = args.image or settings.image
@@ -210,14 +280,45 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             if args.panel and not args.provider:
                 raise ValueError("--panel requires explicit --provider")
             args.model = args.model or settings.model
-    store = Store(args.home or settings.home, root)
+    store = Store(args.home or settings.home, root, settings)
     try:
+        if cmd in {
+            "init",
+            "doctor",
+            "config",
+            "cache",
+            "storage",
+            "models",
+            "defects",
+            "status",
+            "cancel",
+        }:
+            return manage(args, store)
+        if cmd == "security-scan":
+            if root is None:
+                raise ValueError("Repository path required")
+            report, _ = scan(root, store)
+            security_items = [f for f in report["findings"] if f.get("responsible_disclosure")]
+            return {
+                "root": str(root),
+                "snapshot": report["snapshot"],
+                "security_findings": security_items,
+                "count": len(security_items),
+                "notice": (
+                    "Follow the repository's responsible disclosure policy (SECURITY.md). "
+                    "Do not publish unpatched security issues automatically."
+                ),
+            }
         if cmd == "search":
             rows = store.db.execute(
                 "SELECT path,name,kind,line FROM symbols WHERE root=? AND symbols MATCH ? LIMIT 100",
                 (str(root), '"' + args.query.replace('"', '""') + '"'),
             )
             return {"matches": [dict(zip(("path", "name", "kind", "line"), r)) for r in rows]}
+        if cmd == "metrics":
+            return metrics(store)
+        if cmd == "budget":
+            return store.budget()
         if cmd == "usage":
             return {"usage": store.usage()}
         if cmd == "audit":
@@ -225,14 +326,44 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             if args.anchor and args.anchor not in {item["hash"] for item in history["events"]}:
                 raise ValueError("Previously recorded audit head missing")
             return history
+        if cmd == "revoke":
+            return github.revoke(store, args.approval)
+        if cmd == "fork":
+            return github.prepare_fork(store, store.latest(args.run), args.github, args.destination)
+        if directory_preview and root is not None:
+            if bool(args.github) != bool(args.branch):
+                raise ValueError("Specify both --github and --branch to prepare remote staging")
+            local = workflow(args, store, root)
+            if local["state"] != "PATCH_VERIFIED":
+                return local
+            if args.github:
+                return github.stage(store, local, args.github, args.branch)
+            return dict(
+                local,
+                next_action="Review the patch and policies. Use stage with the run ID, --github and --branch for a branch preview.",
+            )
         if cmd == "publish":
             return github.publish(store, args.approve)
         if cmd == "monitor":
-            status = github.monitor(args.github, args.number)
-            status["run"] = uuid.uuid4().hex[:16]
-            store.record(status["run"], "MONITORED", status)
-            return status
-        if cmd in ("report", "patch", "stage", "contribute", "resume"):
+            run = uuid.uuid4().hex[:16]
+            head = None
+            for attempt in range(args.polls):
+                if attempt:
+                    time.sleep(30)
+                status = github.monitor(args.github, args.number, details=args.details)
+                if head and status["head"] != head:
+                    status["status"] = "HEAD_CHANGED"
+                head = status["head"]
+                status.update(run=run, poll=attempt + 1)
+                store.record(run, "MONITORED", status)
+                if status["status"] != "WAITING" or attempt + 1 == args.polls:
+                    return status
+            raise ValueError("Invalid poll count")
+        if cmd in ("report", "summary", "patch", "stage", "contribute", "resume", "verify"):
+            if cmd == "summary":
+                return format_summary(store, args.run)
+            if cmd == "report" and args.markdown:
+                return render(store, args.run)
             prior = store.latest(args.run)
             if cmd == "report":
                 return prior
@@ -243,11 +374,16 @@ def dispatch(args: argparse.Namespace) -> Record | str:
             if cmd == "stage":
                 return github.stage(store, prior, args.github, args.branch)
             if cmd == "contribute":
-                return github.prepare(store, prior, args.github, args.branch)
-            if prior.get("advice", {}).get("verdict") == "unsure":
+                if not args.github or not args.branch:
+                    raise ValueError("Draft preview requires --github and --branch")
+                return github.prepare(store, prior, args.github, args.branch, args.fork)
+            if prior.get("review_requested") and prior.get("advice", {}).get("verdict") != "agree":
                 raise ValueError("Advisory disagreement requires a new reviewed run")
             if "spec" not in prior or "snapshot" not in prior:
                 raise ValueError("No repair checkpoint")
+            args.image = args.image or settings.image or prior.get("image")
+            if not args.image:
+                raise ValueError("Verification requires --image or REPONAUT_IMAGE")
             root = Path(prior["root"]).resolve(strict=True)
             if store.home.is_relative_to(root):
                 raise ValueError("Unsafe state location")
@@ -261,7 +397,7 @@ def dispatch(args: argparse.Namespace) -> Record | str:
 
 def main(argv: list[str] | None = None) -> int:
     p = parser()
-    args = p.parse_args(argv)
+    args = p.parse_args(shorthand(sys.argv[1:] if argv is None else argv))
     if not args.command:
         p.print_help()
         return 0
@@ -271,7 +407,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         output = dispatch(args)
         if isinstance(output, str):
-            sys.stdout.buffer.write(output.encode())
+            if hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(output.encode())
+            else:
+                sys.stdout.write(output)
             return 0
         if args.json:
             print(encode(output).decode())

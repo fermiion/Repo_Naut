@@ -3,9 +3,11 @@
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 from typing import Any
 
+from .security import redact_secrets
 from .store import Record, Store, digest, encode
 
 PROVIDERS = {
@@ -18,8 +20,25 @@ PROVIDERS = {
         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         "GEMINI_API_KEY",
     ),
+    "openai_compatible": ("", "OPENAI_COMPATIBLE_API_KEY"),
 }
 
+
+def _compatible_url(configured: str | None) -> str:
+    if not configured:
+        raise ValueError("openai_compatible requires openai_base_url in operator settings")
+    parsed = urllib.parse.urlsplit(configured)
+    if parsed.username or parsed.password or not parsed.hostname:
+        raise ValueError("Invalid openai_base_url")
+    host = parsed.hostname.lower()
+    loopback = host in {"127.0.0.1", "localhost", "::1"}
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and loopback):
+        raise ValueError("openai_base_url must use https (or http on loopback)")
+    base = configured.rstrip("/")
+    return base if base.endswith("/chat/completions") else base + "/chat/completions"
+
+
+PROMPT_VERSION = "2"
 
 ROLES = {
     "cause": "Check whether the original expression contradicts the supplied expectations. Identify a witness.",
@@ -30,12 +49,16 @@ ROLES = {
 
 def panel(result: Record, provider: str, model: str, store: Store) -> Record:
     reviews = {}
+    models = {}
     for role in ROLES:
-        reviews[role] = review(result, provider, model, store, role=role)
+        selected = getattr(getattr(store, "settings", None), role + "_model", None) or model
+        models[role] = selected
+        reviews[role] = review(result, provider, selected, store, role=role)
     return {
         "provider": provider,
         "model": model,
         "reviews": reviews,
+        "models": models,
         "verdict": "agree"
         if all(item["verdict"] == "agree" for item in reviews.values())
         else "unsure",
@@ -43,12 +66,24 @@ def panel(result: Record, provider: str, model: str, store: Store) -> Record:
 
 
 def review(
-    result: Record, provider: str, model: str, store: Store, role: str | None = None
+    result: Record,
+    provider: str,
+    model: str,
+    store: Store,
+    role: str | None = None,
+    *,
+    fresh: bool = False,
 ) -> Record:
+    if store.settings.local_only and provider != "ollama":
+        raise ValueError("Hosted provider disabled by local_only")
     if not model or len(model) > 128:
         raise ValueError("Specify --model for advisory review")
     facts = {key: result[key] for key in ("threshold", "original", "candidate", "cases")}
     prompt = "Evaluate the change against these cases. Return JSON with verdict (agree or unsure) and reason (string). "
+    facts["cases"] = [
+        {k: c[k] for k in ("input", "expected", "before", "after") if k in c}
+        for c in facts["cases"]
+    ]
     if role:
         prompt = ROLES[role] + " " + prompt
         if role == "cause":
@@ -56,15 +91,17 @@ def review(
             facts["cases"] = [
                 {k: v for k, v in case.items() if k != "after"} for case in facts["cases"]
             ]
-    messages = [{"role": "user", "content": prompt + encode(facts).decode()}]
+    messages = [{"role": "user", "content": redact_secrets(prompt + encode(facts).decode())}]
     local = provider == "ollama"
     if provider not in PROVIDERS:
         raise ValueError("Unknown advisory provider")
     url, credential = PROVIDERS[provider]
+    if provider == "openai_compatible":
+        url = _compatible_url(store.settings.openai_base_url)
     body = {"model": model, "messages": messages, "stream": False}
     headers = {"Content-Type": "application/json"}
     if local:
-        body.update(format="json", options={"num_predict": 256})
+        body.update(format="json", options={"num_predict": store.settings.response_tokens})
     else:
         if not credential:
             raise ValueError("Missing credential name")
@@ -72,20 +109,23 @@ def review(
         if not token:
             raise ValueError(f"Missing {credential}")
         headers["Authorization"] = "Bearer " + token
-        body["max_completion_tokens" if provider == "openai" else "max_tokens"] = 256
+        body["max_completion_tokens" if provider == "openai" else "max_tokens"] = (
+            store.settings.response_tokens
+        )
         body["response_format"] = {"type": "json_object"}
     raw = encode(body)
     if len(raw) > 4096:
         raise ValueError("Review budget exceeded")
-    key = "review-" + digest(url.encode() + raw)
+    key = "review-" + digest(PROMPT_VERSION.encode() + url.encode() + raw)
     cached = store.db.execute("SELECT data FROM cache WHERE key=?", (key,)).fetchone()
-    if cached:
+    if cached and not fresh:
         saved: Record = json.loads(cached[0])
         return saved
     request = urllib.request.Request(url, raw, headers)
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
-    for attempt in range(2):
+    for attempt in range(3):
         try:
+            store.reserve_request(hosted=not local)
             with client.open(request, timeout=20) as response:
                 response_data = response.read(32769)
                 if len(response_data) > 32768:
@@ -93,9 +133,15 @@ def review(
                 answer = json.loads(response_data)
             break
         except urllib.error.HTTPError as exc:
-            if attempt or exc.code != 429:
+            if attempt == 2 or exc.code not in {429, 502, 503, 504}:
                 raise
-            time.sleep(2)
+            time.sleep(2 ** (attempt + 1))
+        except (urllib.error.URLError, TimeoutError):
+            fallback = store.settings.local_fallback_model
+            if local or not fallback or fresh:
+                raise
+            alternative = review(result, "ollama", fallback, store, role)
+            return dict(alternative, fallback_provider="ollama", fallback_model=fallback)
     try:
         data = json.loads((answer if local else answer["choices"][0])["message"]["content"])
         if (
@@ -106,6 +152,7 @@ def review(
             or len(data["reason"]) > 1024
         ):
             raise ValueError("Invalid advisory response")
+        data["reason"] = redact_secrets(data["reason"])
     except (KeyError, TypeError, IndexError) as exc:
         raise ValueError("Malformed provider response") from exc
     usage = answer.get("usage", {})

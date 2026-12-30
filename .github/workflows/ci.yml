@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - run: python -m pip install uv==0.14.0
@@ -24,17 +24,28 @@ jobs:
       - run: uv run --locked mypy src
       - run: uv run --locked python -m benchmarks.installed
       - run: uv run --locked pytest --cov=reponaut
+      - run: uv build --wheel --offline
+      - run: python scripts/check_secrets.py
+      - name: Check locked development dependencies
+        run: |
+          uv export --locked --no-emit-project --no-hashes -o "$RUNNER_TEMP/requirements.txt"
+          uv run --locked pip-audit --no-deps --disable-pip -r "$RUNNER_TEMP/requirements.txt"
+
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       matrix:
+        os: [ubuntu-latest]
         python: ["3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python: "3.13"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install --no-index --no-build-isolation .
@@ -44,10 +55,17 @@ jobs:
       - run: python -m benchmarks.evaluate examples/manifest.json
       - run: cd "$RUNNER_TEMP" && reponaut --version && reponaut --help
       - name: Exercise disposable worker on bundled fixture
+        if: runner.os == 'Linux'
         run: |
           docker pull python:3.13-slim
           image=$(docker inspect --format '{{ index .RepoDigests 0 }}' python:3.13-slim)
-          for sample in shop fees parcel; do
+          reponaut check-sandbox --image "$image"
+          for sample in shop fees parcel cart tariff; do
             reponaut --json run "examples/$sample" --image "$image" > "$RUNNER_TEMP/report.json"
             python -c 'import json,sys; assert json.load(open(sys.argv[1]))["state"]=="PATCH_VERIFIED"' "$RUNNER_TEMP/report.json"
           done
+          echo "Verifying a pinned historical integer precision defect"
+          curl --fail --silent --show-error --proto '=https' --retry 2 --max-time 30 --max-filesize 65536 \
+            -o "$RUNNER_TEMP/trailing_zeroes.py" \
+            https://raw.githubusercontent.com/TheAlgorithms/Python/0751a5acb92e8381c346a890c07fce4121b6f26d/maths/trailing_zeroes.py
+          python -m benchmarks.precision "$RUNNER_TEMP/trailing_zeroes.py" --image "$image"

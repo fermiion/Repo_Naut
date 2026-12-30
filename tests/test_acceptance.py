@@ -155,7 +155,7 @@ class Acceptance(unittest.TestCase):
             "usage": {"prompt_tokens": 140, "completion_tokens": 12},
         }
         for provider, (url, key) in PROVIDERS.items():
-            if not key:
+            if not key or not url:
                 continue
             with (
                 patch.dict(os.environ, {key: "fixture"}),

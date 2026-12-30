@@ -6,14 +6,19 @@ Each module owns one boundary.
 | Module | Responsibility |
 |---|---|
 | config | Explicit TOML and environment settings with bounded execution limits |
+| security | Shared secret redaction, credential env checks, path traversal and archive safety guards |
+| worktree | Disposable detached Git worktree creation, validated writes, diffing, and cleanup |
 | lifecycle | Validate allowed checkpoint transitions |
-| index | Bounded traversal, approximate ignore matching, AST analysis, symbols and import edges |
+| metadata | Bounded project, build-system, dependency, entry-point, workflow, and doc inspection |
+| languages | Experimental regex-based symbol and import adapters for JS/TS/Go/Rust/Java/C/C++ |
+| rules | Extended deterministic defect rules (RN006-RN012) and security-disclosure rules (RNS001-RNS004) |
+| index | Bounded traversal, approximate ignore matching, AST analysis, symbols, deps, reverse deps, and call graph |
 | store | SQLite cache, FTS5, immutable event triggers, SHA-256 artifacts and event chain |
-| repair | Literal example extraction, contract validation, comparison and arithmetic candidate modelling and unified diff |
-| advisor | Optional bounded model requests, validated output and cache |
+| repair | Literal example extraction, contract validation, operator and off-by-one modelling, root cause, explainable ranking, and unified diff |
+| advisor | Optional bounded model requests (incl. openai_compatible), secret redaction, validated output and cache |
 | runner | Disposable Docker processes and four-stage unittest comparison |
-| github | Remote previews, approval revalidation, draft creation and monitoring |
-| cli | Orchestration, persisted checkpoints, snapshot checks and exit status |
+| github | Remote previews, approval revalidation, draft creation, monitoring and follow-up classification |
+| cli | Orchestration, persisted checkpoints, snapshot checks, security-scan, summary, and exit status |
 
 An analysis records STARTED and INDEXED. Discovery may record SUSPECTED or NO_SUPPORTED_FINDINGS.
 Repair records the input contract and snapshot before proposing a patch. Verification checkpoints
@@ -26,3 +31,11 @@ Local storage is trusted. A crash after a remote write requires reconciliation b
 
 The CLI uses the standard library so installation and tests work offline. The workflow is
 synchronous and runs at most one worker per invocation. No daemon, queue or continuous watcher.
+
+The management module owns diagnostics, discovery lookups and cancellation requests.
+The expressions module uses a bounded AST interpreter, with no eval, imports or dynamic
+calls into the target. The independent reviewer checks both the allowed source operator
+change and the exact regression test structure. The policy module supplies a fixed
+preflight check that runs before each worker loads its payload. The reporting module
+renders Markdown from audited records and computes per-attempt metrics. A linked retry
+counts as a separate attempt. Rates with no observations are represented by JSON null.

@@ -2,6 +2,8 @@
 
 **Development preview · Python 3.12+**
 
+[Operator guide](docs/operations.md) · [Measured results](docs/evaluation.md) · [Architecture](docs/architecture.md) · [Security](SECURITY.md)
+
 RepoNaut indexes Python projects, finds contradictions between small functions and their
 examples, and proposes a focused patch with a regression test. Docker verification is a separate step.
 
@@ -14,7 +16,7 @@ single failing input and propose this change:
 ```
 
 Supported repairs cover strict versus inclusive comparisons, reversed equality checks
-and arithmetic operator substitutions in single-expression integer functions.
+and one operator substitution in bounded integer functions with assignments, early returns, conditional expressions and integer range checks.
 General software repair and unattended publishing are outside this preview.
 
 The working tree stays untouched. The engine stores reports and proposed changes separately.
@@ -26,12 +28,16 @@ From the project root, without downloads or credentials:
 ```sh
 python3 -m reponaut --help
 export REPONAUT_HOME="$(mktemp -d)"
+python3 -m reponaut init
+python3 -m reponaut doctor
 python3 -m reponaut analyze examples/shop
 python3 -m reponaut search examples/shop qualifies
 python3 -m reponaut discover examples/shop
 python3 -m reponaut repair examples/shop
 python3 -m reponaut repair examples/fees
 python3 -m reponaut repair examples/parcel
+python3 -m reponaut repair examples/cart
+python3 -m reponaut repair examples/tariff
 ```
 
 The shop promises that orders of 100 or more qualify. Its function returns false at exactly 100.
@@ -48,7 +54,9 @@ Use the returned run identifier in place of RUN_ID. Preserve REPONAUT_HOME acros
 The default location is ~/.reponaut. Keep it outside the inspected project.
 
 ```sh
+python3 -m reponaut status RUN_ID
 python3 -m reponaut report RUN_ID
+python3 -m reponaut report RUN_ID --markdown
 python3 -m reponaut patch RUN_ID > /tmp/reponaut-review.patch
 python3 -m reponaut audit
 ```
@@ -56,6 +64,13 @@ python3 -m reponaut audit
 Use --json before the command for compact output. Exit 0 indicates a completed operation,
 1 indicates blocked, cancelled or inconclusive work, and 2 indicates a usage or input error.
 Always inspect state before taking further action. PATCH_GENERATED is a proposal only.
+
+## Local results
+
+The clean installation reproduced and repaired five authored examples on Python 3.12 and 3.13.
+The synthetic threshold benchmark produced 100 exact corrections and 100 correct abstentions.
+A historical assertion warning disappeared after the upstream fix. No external repair has
+passed end-to-end verification in this revision. See [measured results](docs/evaluation.md).
 
 ## Offline installation
 
@@ -119,7 +134,7 @@ reponaut stage RUN_ID --github OWNER/REPO --branch reponaut/fix-boundary
 reponaut publish --approve BRANCH_APPROVAL
 reponaut contribute RUN_ID --github OWNER/REPO --branch reponaut/fix-boundary
 reponaut publish --approve PR_APPROVAL
-reponaut monitor OWNER/REPO 123
+reponaut monitor OWNER/REPO 123 --details
 ```
 
 Stage and contribute perform remote reads and display separate plans. Only publish performs remote
@@ -146,8 +161,8 @@ See [architecture](docs/architecture.md), [roadmap](ROADMAP.md) and [security](S
 ## Operator settings
 
 Use --config before the command to load an explicitly selected TOML file. The target cannot
-select the file. Allowed keys are home, image, model, timeout (1–120 seconds), and max_output
-(1024–262144 bytes). REPONAUT_HOME, REPONAUT_MODEL and REPONAUT_IMAGE override the file.
+select the file. Core keys include home, image, model, timeout (1–120 seconds) and max_output
+(1024–262144 bytes). See the operator guide for review and budget controls. REPONAUT_HOME, REPONAUT_MODEL and REPONAUT_IMAGE override the file.
 Explicit CLI options take precedence. A configured image applies to run. Repair remains static
 unless given --image. Use --verbose for JSON event records on stderr.
 
@@ -159,7 +174,7 @@ unknown. This is not a billing ledger and does not include rejected responses.
 
 The paired evaluator scores labelled file/function targets. Keep expected source outside the
 input checkout. Its manifest format is illustrated by examples/manifest.json. Both supplied
-pairs are authored examples. Historical repository evaluation remains outstanding.
+pairs are authored examples. Historical detection and misses are recorded in [evaluation](docs/evaluation.md).
 
 The local release preflight exits unsuccessfully if any required local prerequisite is missing.
 It does not attest remote CI, a live PR, or production readiness. Use uv sync --locked to install the checked-in development dependencies.
@@ -173,8 +188,7 @@ The structural reviewer checks the allowed operator change and the generated reg
 These checks do not establish correctness outside the supplied examples.
 
 Use --panel alongside an explicit --provider and --model to request three separate model
-assessments for cause, repair and test coverage. This can increase charges. The same model
-performs each role. An unsure result stops the workflow. Model output never authorizes writes.
+assessments for cause, repair and test coverage. This can increase charges. Set cause_model, repair_model and tests_model in the operator TOML file to override the default model by role. An unsure result stops the workflow. Model output never authorizes writes.
 Contribution previews compare selected remote guidance files against the inspected snapshot
 and reject several explicit bans on automated submissions. Review all policies manually.
 
@@ -182,7 +196,27 @@ Store the head from the audit command independently. Running audit --anchor HEAD
 requires that event to remain in the chain, allowing subsequent appends.
 
 Run python3 scripts/check_install.py for an offline installation, patch application and fixture
-test in a temporary environment. Only the three authored samples are executed by this script.
+test in a temporary environment. Only the five authored samples are executed by this script.
 For release preflight set REPONAUT_IMAGE to a locally available pinned Python image.
 The live Docker tests remain separate from the offline fixtures.
-# Repo_Naut
+
+
+## Extended workflows
+
+- The cart example models up to eight local integer assignments and a return statement.
+  Supported operators include addition, subtraction, multiplication, floor division and remainder.
+  The search changes a single token and rejects multiple equally good corrections. Inspect
+  the before and after variable traces in the local report. Traces stay out of model requests.
+- Use the TOML setting daily_requests to limit attempts per UTC day and state directory
+  (default 30, zero disables requests). Retries count, cache hits do not. This is a request
+  limit. Actual fees depend on the provider.
+- Set REPONAUT_IMAGE to the pinned Python image and run `reponaut check-sandbox` to exercise
+  Linux cgroup v2, resource limits, restricted privileges, read-only storage and network isolation.
+  Every worker also checks these controls before reading target files. This cannot certify a hostile workload.
+- For an existing direct fork, stage against the fork after syncing it to the upstream base.
+  Use `contribute RUN_ID --github OWNER/UPSTREAM --fork USER/FORK --branch reponaut/NAME`.
+  Review the source and destination IDs before authorizing. A new fork requires its own preview and explicit authorization.
+- Monitor accepts `--polls 5` for up to five checks spaced 30 seconds apart. It stops on
+  a head change or any outcome other than WAITING. It never edits a branch.
+- RN005 flags potential first-iteration wraparound in zero-based enumerate comparisons.
+  See the [historical evaluation](docs/evaluation.md) for the missed defects and limitations.
