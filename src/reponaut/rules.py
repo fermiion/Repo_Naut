@@ -67,6 +67,9 @@ def _check_block_unreachable(
     for idx, stmt in enumerate(stmts[:-1]):
         if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
             nxt = stmts[idx + 1]
+            # Idiomatic unreachable `yield` keeps a function as a generator.
+            if isinstance(nxt, ast.Expr) and isinstance(nxt.value, (ast.Yield, ast.YieldFrom)):
+                break
             emit(
                 nxt,
                 "RN008",
@@ -138,6 +141,45 @@ def _check_resource_leaks(
                     "low",
                     "resource",
                 )
+
+
+def _check_finally_control_flow(
+    stmts: list[ast.stmt], emit: Callable[[ast.stmt, str, str, str, str], None]
+) -> None:
+    """Flag return/break/continue that actually escape a finally block.
+
+    Do not descend into nested functions/classes (for return/break/continue)
+    or nested loops (for break/continue).
+    """
+
+    def walk(node: ast.AST, in_loop: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(node, ast.Return):
+            emit(
+                node,
+                "RN010",
+                "'return' inside finally block silently discards exceptions",
+                "high",
+                "exception",
+            )
+            return
+        if isinstance(node, (ast.Break, ast.Continue)):
+            if not in_loop:
+                emit(
+                    node,
+                    "RN010",
+                    f"'{type(node).__name__.lower()}' inside finally block silently discards exceptions",
+                    "high",
+                    "exception",
+                )
+            return
+        next_in_loop = in_loop or isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+        for child in ast.iter_child_nodes(node):
+            walk(child, next_in_loop)
+
+    for stmt in stmts:
+        walk(stmt, in_loop=False)
 
 
 def inspect_extended(tree: ast.AST) -> list[Record]:
@@ -225,19 +267,9 @@ def inspect_extended(tree: ast.AST) -> list[Record]:
             seen_if_tails.add(id(node.orelse[0]))
             _check_if_chain(node, emit)
 
-        # RN010: return/break/continue inside finally swallows active exceptions
+        # RN010: return/break/continue that escapes finally swallows active exceptions
         if isinstance(node, ast.Try) and node.finalbody:
-            for inner in node.finalbody:
-                for sub in ast.walk(inner):
-                    if isinstance(sub, (ast.Return, ast.Break, ast.Continue)):
-                        emit(
-                            sub,
-                            "RN010",
-                            f"'{type(sub).__name__.lower()}' inside finally block silently discards exceptions",
-                            "high",
-                            "exception",
-                        )
-                        break
+            _check_finally_control_flow(node.finalbody, emit)
 
         # RN011: always-truthy literal in boolean 'or' condition
         test = node.test if isinstance(node, (ast.If, ast.While, ast.Assert)) else None

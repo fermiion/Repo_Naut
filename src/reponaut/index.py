@@ -265,7 +265,7 @@ def scan(root: Path, store: Store) -> tuple[Record, dict[str, bytes]]:
             if size > 16 * 1024**2 or len(files) >= 3000 or len(data) > 262144:
                 raise ValueError("Source budget exceeded")
             files[rel] = data
-            key = "ast5-" + digest(data)
+            key = "ast6-" + digest(data)
             row = store.db.execute("SELECT data FROM cache WHERE key=?", (key,)).fetchone()
             if row:
                 hits += 1

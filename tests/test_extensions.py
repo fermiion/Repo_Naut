@@ -149,6 +149,20 @@ class ExtendedRulesAndMetadataTests(unittest.TestCase):
         for code in ("RN006", "RN007", "RN008", "RN009", "RN010", "RN011", "RN012"):
             self.assertIn(code, rules)
 
+        # Nested loop break inside finally and idiomatic generator yield after raise are valid.
+        clean_src = (
+            "def f():\n"
+            "    try:\n"
+            "        pass\n"
+            "    finally:\n"
+            "        while True:\n"
+            "            break\n"
+            "def gen():\n"
+            "    raise RuntimeError('boom')\n"
+            "    yield\n"
+        )
+        self.assertEqual(inspect_source(clean_src.encode())["issues"], [])
+
     def test_security_disclosure_rules(self):
         src = (
             "import pickle, subprocess, yaml\n"
@@ -371,6 +385,7 @@ class GatewayTriageAndCliTests(unittest.TestCase):
             with redirect_stdout(buf):
                 self.assertEqual(main(["--home", str(home), "report", run_id, "--markdown"]), 0)
             self.assertIn("## Root cause analysis", buf.getvalue())
+            self.assertNotIn("| root_cause |", buf.getvalue())
 
             buf = io.StringIO()
             with redirect_stdout(buf):
