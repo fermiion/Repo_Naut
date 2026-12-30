@@ -88,7 +88,7 @@ class Controls(unittest.TestCase):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "private-value"}):
             models = self.call("models", "list")
             self.assertNotIn("private-value", str(models))
-            self.assertEqual(len(models["models"]), 6)
+            self.assertEqual(len(models["models"]), 7)
         body = encode({"message": {"content": '{"verdict":"agree","reason":"ok"}'}})
         with patch("urllib.request.build_opener") as client:
             client.return_value.open.side_effect = [io.BytesIO(body), io.BytesIO(body)]
