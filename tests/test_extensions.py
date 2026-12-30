@@ -33,15 +33,16 @@ from reponaut.worktree import apply_changes, isolated_worktree, worktree_diff
 class SecurityHelperTests(unittest.TestCase):
     def test_redaction_and_env_detection(self):
         fake_key = "sk-" + "a" * 24
-        sample = (
-            f"token=supersecret\nAuthorization: Bearer xyz\nkey={fake_key}\nAKIAIOSFODNN7EXAMPLE"
-        )
+        fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+        sample = f"token=supersecret\nAuthorization: Bearer xyz\nkey={fake_key}\n{fake_aws}"
         cleaned = redact_secrets(sample)
         self.assertNotIn("supersecret", cleaned)
         self.assertNotIn(fake_key, cleaned)
-        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", cleaned)
+        self.assertNotIn(fake_aws, cleaned)
         self.assertIn("[redacted]", cleaned)
-        pem = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
+        header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+        footer = "-----END " + "RSA PRIVATE KEY-----"
+        pem = f"{header}\nabc\n{footer}"
         self.assertEqual(redact_secrets(pem), "[redacted-private-key]")
         self.assertTrue(is_credential_env("GITHUB_TOKEN"))
         self.assertTrue(is_credential_env("MY_APP_SECRET"))
