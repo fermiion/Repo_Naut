@@ -1,6 +1,6 @@
 # Security and operating limits
 
-Development preview. Restrict testing to authorized repositories in a disposable environment.
+RepoNaut `1.1.0`. Restrict testing to authorized repositories in a disposable environment.
 Do not use this version as a security boundary for adversarial repositories.
 
 - Analyze an immutable checkout. Source parsing runs locally and has size limits, but deliberately

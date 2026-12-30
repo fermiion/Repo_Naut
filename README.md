@@ -1,13 +1,18 @@
 # RepoNaut
 
-**Release `1.0.0` · Python 3.12+ · Zero third-party runtime dependencies**
+[![Release](https://img.shields.io/github/v/release/fermiion/Repo_Naut)](https://github.com/fermiion/Repo_Naut/releases)
+[![CI](https://github.com/fermiion/Repo_Naut/actions/workflows/ci.yml/badge.svg)](https://github.com/fermiion/Repo_Naut/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[Operator guide](docs/operations.md) · [Measured results](docs/evaluation.md) · [Architecture](docs/architecture.md) · [Security](SECURITY.md)
+**Release `1.1.0` · Python 3.12+ · Zero third-party runtime dependencies**
 
-RepoNaut indexes Python repositories (plus experimental JS/TS/Go/Rust/Java/C/C++ adapters),
-detects deterministic bugs and security-disclosure findings, models bounded functions against
-their examples, generates minimal patches with regression tests, and verifies them inside
-disposable digest-pinned Docker workers.
+[Operator guide](docs/operations.md) · [Measured results](docs/evaluation.md) · [Architecture](docs/architecture.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+
+RepoNaut indexes Python repositories (plus experimental JS/TS/Go/Rust/Java/C/C++ adapters and
+LSP discovery), detects deterministic bugs and security-disclosure findings, models bounded
+functions against their examples, generates minimal patches with regression tests, and verifies
+them inside disposable digest-pinned Docker workers.
 
 For example, when the rule says orders of 100 or more qualify, RepoNaut can identify the
 single failing input and propose this change:
@@ -19,8 +24,9 @@ single failing input and propose this change:
 
 Supported repairs cover strict versus inclusive comparisons, reversed equality checks,
 literal off-by-one (`±1`) constant adjustments, single-operator substitutions in bounded
-integer functions with assignments, early returns, conditional expressions and range checks,
-and integer-precision true-division repairs in bounded numeric loops.
+single-arg and 2–4 arg integer/boolean functions (including sequence `len(...)` checks,
+assignments, early returns, conditional expressions and range checks), and integer-precision
+true-division repairs in bounded numeric loops.
 General algorithm synthesis and unattended publishing are intentionally out of scope.
 
 The working tree stays untouched. The engine stores reports and proposed changes separately.
@@ -82,6 +88,9 @@ Always inspect state before taking further action. PATCH_GENERATED is a proposal
   0 parse errors, 229/229 warm cache hits.
 - **Historical detection**: ANGLE tuple assertion warning disappeared after the upstream fix;
   missed cases are honestly documented in [measured results](docs/evaluation.md).
+- **Real-world repository scan (`pallets/click` at `fb0a8e1a`)**: indexed 145 Python files and
+  2,118 symbols with 0 parse errors; `--compact discover` completes in ~0.56s with 11 genuine
+  findings (after fixing `RN010` and `RN008` false positives in `1.0.1`).
 - **Release & security gates**: all 20/20 `scripts/check_release.py` gates passed on macOS ARM64
   Docker Desktop 29.10.2, `pip-audit` reported zero known vulnerabilities across 43 locked
   dev packages, and `scripts/check_secrets.py` reported zero tracked credentials.
@@ -97,9 +106,9 @@ python3 -m venv .venv
 Or build the non-root container image offline:
 
 ```sh
-docker build -f docker/Dockerfile -t reponaut:1.0.0 .
+docker build -f docker/Dockerfile -t reponaut:1.1.0 .
 docker run --rm --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges \
-  --tmpfs=/data/reponaut:rw,uid=65534,gid=65534,size=32m reponaut:1.0.0 --version
+  --tmpfs=/data/reponaut:rw,uid=65534,gid=65534,size=32m reponaut:1.1.0 --version
 ```
 
 The small PEP 517 backend builds a pure Python wheel. No third-party runtime dependencies.
@@ -110,7 +119,7 @@ Reinstall after local changes or use python3 -m reponaut from the source directo
 - Inventory languages (Python `complete`; JS/TS/Go/Rust/Java/C/C++ `experimental`), inspect project metadata/workflows/docs, infer frameworks, parse Python modules, build reverse dependency & unambiguous local call graphs, and search symbols with SQLite FTS5.
 - Cache parsing by source digest. Detect static defect rules `RN001`–`RN012` (mutable defaults, literal zero divisors, tuple assertions, duplicate dict keys, enumerate wraparound, swallowed exceptions, literal `is` comparisons, unreachable code, duplicate `if`/`elif`, `return`/`break`/`continue` in `finally`, always-truthy `or` literal, unclosed `open()`).
 - Detect security-disclosure findings `RNS001`–`RNS004` (`eval`/`exec`, `pickle`/`marshal` load, `subprocess` `shell=True`, unsafe `yaml.load`) separately via `reponaut security-scan PATH` — never auto-published as public PRs.
-- Use `reponaut summary RUN_ID` for compact terminal summaries, `reponaut report RUN_ID --markdown` for shareable Markdown reports, and `reponaut storage status` to inspect disk usage.
+- Use `reponaut --compact discover PATH` / `defects list` for concise terminal output, `reponaut summary RUN_ID` for run summaries, `reponaut report RUN_ID --markdown` for shareable reports, `reponaut languages` for LSP/tier status, `reponaut dashboard --port 8765` for a read-only local web dashboard, and `reponaut storage status` to inspect disk usage.
 - Resolve simple local imports and show syntactic call names, including calls inside nested definitions. Surface contribution guidance as untrusted text for review. Dynamic imports, namespace ambiguity and full Git ignore semantics are unsupported.
 - Model a single simple integer threshold predicate in a root-level module or package with explicit __init__.py files. Select one candidate automatically or supply a reviewed contract. See examples/contract.json.
 - Require expected boolean outcomes for the threshold and adjacent integers. Toggle strict versus inclusive comparison. For single integer arithmetic expressions, compare addition, subtraction and multiplication by a literal against at least three distinct integer cases. Reject ambiguous alternatives. Reject inconsistent cases.

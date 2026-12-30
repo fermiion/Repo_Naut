@@ -6,8 +6,17 @@ backend-path = ["."]
 [project]
 name = "reponaut"
 dynamic = ["version"]
-description = "Local Python repository intelligence and evidence-driven repair"
+description = "Local Python repository intelligence, evidence-driven repair, and authorized contribution engine"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
+keywords = ["static-analysis", "automated-program-repair", "repository-intelligence", "docker", "github"]
+
+[project.urls]
+Homepage = "https://github.com/fermiion/Repo_Naut"
+Repository = "https://github.com/fermiion/Repo_Naut"
+Issues = "https://github.com/fermiion/Repo_Naut/issues"
+Changelog = "https://github.com/fermiion/Repo_Naut/blob/main/CHANGELOG.md"
 
 [project.scripts]
 reponaut = "reponaut.cli:main"
