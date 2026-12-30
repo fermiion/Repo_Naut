@@ -51,7 +51,9 @@ overrides the state location. --version and --help work without initializing sto
 | run PATH --mode autonomous | Select the first ranked candidate and attempt verification. Explicit relative or absolute paths also support the short form. |
 | status ID, cancel ID | Read checkpoint history or request cancellation from another terminal. Workers finish the current bounded step before cancellation. |
 | resume ID, verify ID | Recompute in a linked run. Supply --image or use the saved or configured image. Changes to the base, snapshot, policy files or patch require a fresh run. |
-| report ID, report ID --markdown | Full JSON record or a shareable summary. Review for sensitive data before sharing. |
+| report ID, report ID --markdown, summary ID | Full JSON record, shareable Markdown summary, or compact terminal summary. Review for sensitive data before sharing. |
+| security-scan PATH | List security-sensitive findings tagged for responsible disclosure (never auto-published). |
+| storage status | Inspect SQLite size, artifact count, disk usage, cache entries, and audit event count. |
 | patch ID | Write the proposed unified diff to stdout. |
 | models list, models test --provider NAME --model NAME | Inspect configured adapters or send a fresh synthetic request. A hosted test can incur charges. |
 | usage, budget, metrics | Inspect reported tokens, daily reservations or aggregate workflow outcomes. |

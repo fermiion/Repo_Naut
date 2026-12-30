@@ -62,6 +62,7 @@ python3 -m benchmarks.upstream "$CASES"
 | Historical sources | One matched assertion defect before a fix, one potential wraparound, two misses. No verified upstream repair |
 | GitHub and AI | The CLI read live checks and comments from draft PR #1. Provider and publication tests used simulated responses. |
 | Worker policy and end-to-end Docker matrix | [Run 52374332665](https://github.com/fermiion/Repo_Naut/actions/runs/52374332665) passed both Linux worker jobs at f0d9985, including all five examples and the policy probe |
+| macOS ARM64 Docker Desktop 29.10.2 (`linux/aarch64`, cgroup v2) | All 20/20 `scripts/check_release.py` gates passed using `python@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f`, including `policy`, `docker_security` (network/RO/noexec/UID/traversal/off-by-one `PATCH_VERIFIED`), and all five bundled examples (`shop`, `parcel`, `fees`, `cart`, `tariff`). Non-root `docker/Dockerfile` image built offline and passed `--version` and `doctor` under `--read-only --network=none --cap-drop=ALL`. |
 
 The clean install script applies only the generated test to each disposable fixture, requires
 an assertion failure and then applies the proposed source change and runs the suite.
