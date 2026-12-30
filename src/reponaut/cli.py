@@ -13,9 +13,11 @@ from pathlib import Path
 from . import __version__, github
 from .advisor import PROVIDERS, panel, review
 from .config import Settings
+from .dashboard import make_server
 from .index import scan
 from .isolation import probe
 from .lifecycle import validate
+from .lsp import language_capabilities
 from .management import manage, register, shorthand
 from .repair import contract, propose, ranked
 from .reporting import format_scan, format_summary, metrics, render
@@ -44,6 +46,9 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("budget", help="show UTC request and cost reservations")
     sub.add_parser("usage", help="aggregate reported token counts for accepted model responses")
     sub.add_parser("version", help="print version")
+    sub.add_parser("languages", help="show language support tiers and installed LSP servers")
+    dash = sub.add_parser("dashboard", help="serve read-only local state dashboard on 127.0.0.1")
+    dash.add_argument("--port", type=int, default=8765)
     sandbox = sub.add_parser("check-sandbox", help="probe Docker restrictions using a fixed test")
     sandbox.add_argument("--image")
     for name, help_text in [
@@ -276,6 +281,21 @@ def dispatch(args: argparse.Namespace) -> Record | str:
         args.command = "run"
         args.image = args.image or settings.image
         args.provider = args.contract = args.candidate = None
+    if cmd == "languages":
+        return language_capabilities()
+    if cmd == "dashboard":
+        store = Store(args.home or settings.home, None, settings)
+        server = make_server(store, args.port)
+        actual_port = server.server_address[1]
+        print(f"RepoNaut dashboard listening on http://127.0.0.1:{actual_port} (Ctrl-C to stop)")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+            store.db.close()
+        return {"state": "STOPPED", "url": f"http://127.0.0.1:{actual_port}"}
     if cmd in {"check-sandbox", "sandbox"}:
         return probe(args.image or settings.image or "")
     if cmd in ("repair", "run", "resume"):
@@ -424,6 +444,22 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stdout.write(formatted)
             return 1 if output.get("state") in ("BLOCKED", "CANCELLED", "INCONCLUSIVE") else 0
+        if args.compact and args.command == "defects" and args.action == "list":
+            lines = [
+                f"RepoNaut defects ({len(output.get('defects', []))}) run={output.get('run', '?')}"
+            ]
+            for d in output.get("defects", []):
+                tag = f"[{d.get('rule', d.get('kind', '?'))}]"
+                loc = f"{d.get('path', '?')}:{d.get('line', '?')}"
+                lines.append(
+                    f"  {d.get('id', '?')} {tag} {loc} - {d.get('observation') or d.get('explanation', '')}"
+                )
+            text = "\n".join(lines) + "\n"
+            if hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(text.encode())
+            else:
+                sys.stdout.write(text)
+            return 0
         if args.json:
             print(encode(output).decode())
         else:
