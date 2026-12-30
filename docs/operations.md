@@ -55,6 +55,8 @@ overrides the state location. --version and --help work without initializing sto
 | report ID, report ID --markdown, summary ID | Full JSON record, shareable Markdown summary, or compact terminal summary. Review for sensitive data before sharing. |
 | security-scan PATH | List security-sensitive findings tagged for responsible disclosure (never auto-published). |
 | storage status | Inspect SQLite size, artifact count, disk usage, cache entries, and audit event count. |
+| languages | Show language support tiers and installed LSP servers detected on PATH. |
+| dashboard --port 8765 | Serve a read-only loopback dashboard on `http://127.0.0.1:PORT` for audited runs and metrics. |
 | patch ID | Write the proposed unified diff to stdout. |
 | models list, models test --provider NAME --model NAME | Inspect configured adapters or send a fresh synthetic request. A hosted test can incur charges. |
 | usage, budget, metrics | Inspect reported tokens, daily reservations or aggregate workflow outcomes. |

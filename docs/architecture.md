@@ -11,6 +11,9 @@ Each module owns one boundary.
 | lifecycle | Validate allowed checkpoint transitions |
 | metadata | Bounded project, build-system, dependency, entry-point, workflow, and doc inspection |
 | languages | Experimental regex-based symbol and import adapters for JS/TS/Go/Rust/Java/C/C++ |
+| lsp | Installed LSP server discovery and bounded JSON-RPC 2.0 stdio framing |
+| multi_arg | Bounded 2-4 argument and sequence `len(...)` operator repair |
+| dashboard | Read-only loopback HTTP dashboard (`127.0.0.1`) with strict CSP and HTML escaping |
 | rules | Extended deterministic defect rules (RN006-RN012) and security-disclosure rules (RNS001-RNS004) |
 | index | Bounded traversal, approximate ignore matching, AST analysis, symbols, deps, reverse deps, and call graph |
 | store | SQLite cache, FTS5, immutable event triggers, SHA-256 artifacts and event chain |

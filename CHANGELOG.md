@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0 (2026-12-30)
+
+- Added bounded multi-argument (2–4 args) and sequence `len(...)` repair support (`multi_arg.py`)
+  with independent structural review (`MultiArgRegression`) in `reviewer.py`.
+- Added read-only loopback web dashboard (`dashboard.py`, `reponaut dashboard [--port PORT]`)
+  with strict CSP, XSS HTML escaping, `/api/status`, and `/run/<id>` patch/root-cause views.
+- Added LSP server discovery and bounded JSON-RPC 2.0 `Content-Length` framing (`lsp.py`,
+  `reponaut languages`).
+- Added `--compact` output support for `reponaut defects list`.
+- Added `windows-latest` Python 3.13 matrix entry and `concurrency` cancel-in-progress to CI.
+
 ## 1.0.1 (2026-12-30)
 
 - Fixed `RN010` false positive on `break`/`continue` inside loops nested within `finally` blocks
