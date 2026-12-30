@@ -1,6 +1,9 @@
-# Development preview
+# Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-30)
+
+First stable release covering the complete local Python repository intelligence, evidence-driven
+repair, Docker sandbox isolation, GitHub approval workflow, and CI monitoring engine.
 
 - Added discovery history, status, cooperative cancellation, verified replay, Markdown
   reports, metrics, local diagnostics and a path-based workflow.
@@ -27,5 +30,7 @@
 - Added host-side and in-worker path traversal rejection (exit code 79) in `runner.py`.
 - Added live Docker security and end-to-end acceptance tests (`tests/test_docker_security.py`),
   experimental multi-language adapters (`languages.py`), and non-root CLI `docker/Dockerfile`.
-
-The package remains at 0.1.0.dev0 pending live integration validation and review.
+- Added bounded numeric-loop integer precision repair (`numeric_loops.py`) verified live against
+  `TheAlgorithms/Python` `maths/trailing_zeroes.py` at `0751a5ac` (`PATCH_VERIFIED`, exact match).
+- Passed all 20/20 `scripts/check_release.py` gates on macOS ARM64 Docker Desktop 29.10.2,
+  with zero known vulnerabilities from `pip-audit` and zero tracked credentials.

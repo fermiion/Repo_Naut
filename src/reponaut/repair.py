@@ -244,6 +244,9 @@ def build_root_cause(report: Record) -> Record:
         "off_by_one": "Literal comparison or offset constant shifted by one",
         "conditional": "Single-operator defect in conditional predicate or branch",
         "expression": "Single-operator defect in bounded integer expression",
+        "integer_precision": (
+            "True division converts an integer to a float; integer division preserves exact quotients"
+        ),
     }
     family = str(report.get("family", "expression"))
     symptoms = [

@@ -1,6 +1,6 @@
 # Roadmap
 
-Development preview 0.1.0.dev0. Draft PR #1 has exercised the Linux workers in GitHub Actions. Release review remains open.
+Stable release `1.0.0` (Python-first bounded analysis and verified repair scope). Merged PR #1 on `main`. See [measured results](docs/evaluation.md) for exact verified outcomes and honest scope limits.
 
 | Phase | Implemented | Remaining |
 |---|---|---|

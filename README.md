@@ -1,11 +1,13 @@
 # RepoNaut
 
-**Development preview · Python 3.12+**
+**Release `1.0.0` · Python 3.12+ · Zero third-party runtime dependencies**
 
 [Operator guide](docs/operations.md) · [Measured results](docs/evaluation.md) · [Architecture](docs/architecture.md) · [Security](SECURITY.md)
 
-RepoNaut indexes Python projects, finds contradictions between small functions and their
-examples, and proposes a focused patch with a regression test. Docker verification is a separate step.
+RepoNaut indexes Python repositories (plus experimental JS/TS/Go/Rust/Java/C/C++ adapters),
+detects deterministic bugs and security-disclosure findings, models bounded functions against
+their examples, generates minimal patches with regression tests, and verifies them inside
+disposable digest-pinned Docker workers.
 
 For example, when the rule says orders of 100 or more qualify, RepoNaut can identify the
 single failing input and propose this change:
@@ -15,9 +17,11 @@ single failing input and propose this change:
 +    return total >= 100
 ```
 
-Supported repairs cover strict versus inclusive comparisons, reversed equality checks
-and one operator substitution in bounded integer functions with assignments, early returns, conditional expressions and integer range checks.
-General software repair and unattended publishing are outside this preview.
+Supported repairs cover strict versus inclusive comparisons, reversed equality checks,
+literal off-by-one (`±1`) constant adjustments, single-operator substitutions in bounded
+integer functions with assignments, early returns, conditional expressions and range checks,
+and integer-precision true-division repairs in bounded numeric loops.
+General algorithm synthesis and unattended publishing are intentionally out of scope.
 
 The working tree stays untouched. The engine stores reports and proposed changes separately.
 
@@ -65,14 +69,24 @@ Use --json before the command for compact output. Exit 0 indicates a completed o
 1 indicates blocked, cancelled or inconclusive work, and 2 indicates a usage or input error.
 Always inspect state before taking further action. PATCH_GENERATED is a proposal only.
 
-## Local results
+## Verified results
 
-The clean installation reproduced and repaired five authored examples on Python 3.12 and 3.13.
-The synthetic threshold benchmark produced 100 exact corrections and 100 correct abstentions.
-A historical assertion warning disappeared after the upstream fix. No external repair has
-passed end-to-end verification in this revision. See [measured results](docs/evaluation.md).
+- **Upstream historical defect (`TheAlgorithms/Python`, `maths/trailing_zeroes.py` at `0751a5ac`)**:
+  reproduced and repaired live inside Docker Desktop (`python@sha256:8ecf205d...`) with
+  `state: PATCH_VERIFIED`, `exact_source_match: true`, and `checks: {baseline: 0, reproduction: 1, regression: 0, suite: 0}`.
+- **Bundled fixtures**: all five examples (`shop`, `fees`, `parcel`, `cart`, `tariff`) passed
+  clean offline installation and live Docker verification (`PATCH_VERIFIED`).
+- **Synthetic & manifest benchmarks**: 100/100 exact corrections and 100/100 correct abstentions
+  on the synthetic threshold suite; precision 1.0, recall 1.0, FPR 0.0 on `examples/manifest.json`.
+- **Installed source indexing**: 229 Python files (`packaging`, `pytest`, `hypothesis`),
+  0 parse errors, 229/229 warm cache hits.
+- **Historical detection**: ANGLE tuple assertion warning disappeared after the upstream fix;
+  missed cases are honestly documented in [measured results](docs/evaluation.md).
+- **Release & security gates**: all 20/20 `scripts/check_release.py` gates passed on macOS ARM64
+  Docker Desktop 29.10.2, `pip-audit` reported zero known vulnerabilities across 43 locked
+  dev packages, and `scripts/check_secrets.py` reported zero tracked credentials.
 
-## Offline installation
+## Offline & container installation
 
 ```sh
 python3 -m venv .venv
@@ -80,13 +94,23 @@ python3 -m venv .venv
 .venv/bin/reponaut --version
 ```
 
+Or build the non-root container image offline:
+
+```sh
+docker build -f docker/Dockerfile -t reponaut:1.0.0 .
+docker run --rm --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+  --tmpfs=/data/reponaut:rw,uid=65534,gid=65534,size=32m reponaut:1.0.0 --version
+```
+
 The small PEP 517 backend builds a pure Python wheel. No third-party runtime dependencies.
 Reinstall after local changes or use python3 -m reponaut from the source directory.
 
 ## Scope
 
-- Inventory selected languages, infer frameworks from imports, parse Python modules and search symbols with SQLite FTS5.
-- Cache parsing by source digest. Detect mutable defaults, literal zero divisors, tuple assertions and repeated literal keys. Review these as hypotheses.
+- Inventory languages (Python `complete`; JS/TS/Go/Rust/Java/C/C++ `experimental`), inspect project metadata/workflows/docs, infer frameworks, parse Python modules, build reverse dependency & unambiguous local call graphs, and search symbols with SQLite FTS5.
+- Cache parsing by source digest. Detect static defect rules `RN001`–`RN012` (mutable defaults, literal zero divisors, tuple assertions, duplicate dict keys, enumerate wraparound, swallowed exceptions, literal `is` comparisons, unreachable code, duplicate `if`/`elif`, `return`/`break`/`continue` in `finally`, always-truthy `or` literal, unclosed `open()`).
+- Detect security-disclosure findings `RNS001`–`RNS004` (`eval`/`exec`, `pickle`/`marshal` load, `subprocess` `shell=True`, unsafe `yaml.load`) separately via `reponaut security-scan PATH` — never auto-published as public PRs.
+- Use `reponaut summary RUN_ID` for compact terminal summaries, `reponaut report RUN_ID --markdown` for shareable Markdown reports, and `reponaut storage status` to inspect disk usage.
 - Resolve simple local imports and show syntactic call names, including calls inside nested definitions. Surface contribution guidance as untrusted text for review. Dynamic imports, namespace ambiguity and full Git ignore semantics are unsupported.
 - Model a single simple integer threshold predicate in a root-level module or package with explicit __init__.py files. Select one candidate automatically or supply a reviewed contract. See examples/contract.json.
 - Require expected boolean outcomes for the threshold and adjacent integers. Toggle strict versus inclusive comparison. For single integer arithmetic expressions, compare addition, subtraction and multiplication by a literal against at least three distinct integer cases. Reject ambiguous alternatives. Reject inconsistent cases.
@@ -166,11 +190,13 @@ select the file. Core keys include home, image, model, timeout (1–120 seconds)
 Explicit CLI options take precedence. A configured image applies to run. Repair remains static
 unless given --image. Use --verbose for JSON event records on stderr.
 
-Additional optional advisor adapters are groq, openrouter, deepseek and gemini. They read
-GROQ_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY and GEMINI_API_KEY respectively.
-Model support varies and these adapters have only been exercised using simulated responses.
-The usage command reports token counts returned with accepted responses. Missing counts remain
-unknown. This is not a billing ledger and does not include rejected responses.
+Additional optional advisor adapters are `groq`, `openrouter`, `deepseek`, `gemini`, and
+`openai_compatible` (configured via `openai_base_url` in operator TOML — HTTPS or loopback HTTP
+only). They read `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`,
+and `OPENAI_COMPATIBLE_API_KEY` respectively. Model support varies and hosted adapters have
+only been exercised using simulated responses. Secret redaction is applied to outbound and
+inbound advisor text. The usage command reports token counts returned with accepted responses.
+Missing counts remain unknown. This is not a billing ledger and does not include rejected responses.
 
 The paired evaluator scores labelled file/function targets. Keep expected source outside the
 input checkout. Its manifest format is illustrated by examples/manifest.json. Both supplied

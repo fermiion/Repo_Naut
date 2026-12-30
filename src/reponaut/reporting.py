@@ -142,6 +142,8 @@ def format_summary(store: Store, run: str) -> str:
         out.append(f"  Evidence  : {record['explanation']}")
     if isinstance(record.get("root_cause"), dict):
         out.append(f"  Root cause: {record['root_cause'].get('mechanism', 'unknown')}")
+    if record.get("derived_inputs"):
+        out.append(f"  Derived   : {len(record['derived_inputs'])} oracle inputs")
     if record.get("patch"):
         out.append(f"  Patch hash: {record['patch']}")
     if record.get("reason"):
