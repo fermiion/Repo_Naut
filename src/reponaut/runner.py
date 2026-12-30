@@ -14,6 +14,7 @@ from contextvars import ContextVar
 
 from .config import Settings
 from .policy import PREFLIGHT
+from .security import redact_secrets
 from .store import Record, encode
 
 DEFAULTS = Settings()
@@ -24,7 +25,9 @@ import base64, json, os, pathlib, sys, unittest
 os.chdir('/tmp')
 for name, content in json.load(sys.stdin).items():
     path = pathlib.Path(name)
-    if path.is_absolute() or '..' in path.parts: raise ValueError(name)
+    if path.is_absolute() or '..' in path.parts:
+        print('PATH_TRAVERSAL_REJECTED:' + name, file=sys.stderr)
+        sys.exit(79)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(base64.b64decode(content))
 sys.path.insert(0, '/tmp')
@@ -39,6 +42,10 @@ def execute(files: dict[str, bytes], pattern: str, image: str) -> Record:
     docker = shutil.which("docker")
     if not docker or not re.fullmatch(r"[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}", image or ""):
         raise ValueError("Requires Docker and a preloaded digest-pinned Python image")
+    for rel in files:
+        parts = rel.replace("\\", "/").split("/")
+        if not rel or "\x00" in rel or rel.startswith("/") or ".." in parts:
+            raise ValueError(f"Invalid worker file path: {rel}")
     name = "reponaut-" + uuid.uuid4().hex
     cmd = [
         docker,
@@ -102,15 +109,11 @@ def execute(files: dict[str, bytes], pattern: str, image: str) -> Record:
                 )
         if proc.returncode == 78:
             raise ValueError("Worker isolation policy failed before test discovery")
+        if proc.returncode == 79:
+            raise ValueError("Worker rejected unsafe file path")
         if len(log) > limits.max_output or proc.returncode not in (0, 1):
             raise ValueError(f"Worker failed or output exceeded limit (exit {proc.returncode})")
-        text = log.decode(errors="replace")
-        text = re.sub(
-            r"(?i)\b(authorization|token|api[_-]?key|password|secret)\s*[:=]\s*[^\n]+",
-            r"\1=[redacted]",
-            text,
-        )
-        text = re.sub(r"\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{12,}", "[redacted]", text)
+        text = redact_secrets(log.decode(errors="replace"))
         return {"code": proc.returncode, "log": text}
 
 
