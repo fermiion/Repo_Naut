@@ -153,6 +153,72 @@ def format_summary(store: Store, run: str) -> str:
     return redact_secrets("\n".join(out) + "\n")
 
 
+def format_scan(report: Record) -> str:
+    """Compact human-readable summary for analyze, discover, or security-scan output."""
+    if "security_findings" in report and "operation" not in report:
+        items = report["security_findings"]
+        lines = [
+            f"RepoNaut security-scan ({report.get('count', len(items))} findings)",
+            f"  Target   : {report.get('root', '?')}",
+            f"  Snapshot : {report.get('snapshot', '?')}",
+        ]
+        for item in items[:25]:
+            lines.append(
+                f"  [{item['rule']}] {item['severity']} {item['path']}:{item['line']} - {item['observation']}"
+            )
+        if report.get("notice"):
+            lines.append(f"  Notice   : {report['notice']}")
+        return redact_secrets("\n".join(lines) + "\n")
+    arch = report.get("architecture") or {}
+    lines = [
+        f"RepoNaut {report.get('operation', 'scan')} ({report.get('state', 'unknown')})",
+        f"  Run        : {report.get('run', '?')}",
+        f"  Target     : {report.get('root', '?')}",
+        f"  Base SHA   : {report.get('base') or 'none'}",
+        (
+            f"  Files      : {report.get('python_files', 0)} Python, {report.get('symbols', 0)} symbols, "
+            f"{len(report.get('parse_errors') or {})} parse errors, {report.get('skipped', 0)} skipped"
+        ),
+    ]
+    if report.get("languages"):
+        tiers = report.get("language_support") or {}
+        lang_str = ", ".join(
+            f"{name} ({count}, {tiers.get(name, 'inventory-only')})"
+            for name, count in sorted(report["languages"].items())
+        )
+        lines.append(f"  Languages  : {lang_str}")
+    if arch.get("build_systems") or arch.get("test_frameworks"):
+        lines.append(
+            f"  Stack      : build={','.join(arch.get('build_systems') or ['-'])} "
+            f"tests={','.join(arch.get('test_frameworks') or ['-'])}"
+        )
+    if arch.get("docs_present"):
+        lines.append(f"  Docs       : {', '.join(arch['docs_present'])}")
+    findings = report.get("findings") or []
+    candidates = report.get("contract_candidates") or []
+    sec_count = report.get("security_findings", 0)
+    lines.append(
+        f"  Findings   : {len(findings)} static ({sec_count} security-disclosure), "
+        f"{len(candidates)} repair candidates"
+    )
+    for item in findings[:15]:
+        tag = " [SEC]" if item.get("responsible_disclosure") else ""
+        lines.append(
+            f"    [{item['rule']}]{tag} {item['severity']} {item['path']}:{item['line']} - {item['observation']}"
+        )
+    if len(findings) > 15:
+        lines.append(f"    ... and {len(findings) - 15} more (use --json or defects list)")
+    for cand in candidates[:10]:
+        spec = cand.get("spec") or {}
+        lines.append(
+            f"    [CANDIDATE {cand.get('id', '?')}] {spec.get('file', '?')}:{cand.get('line', '?')} "
+            f"({spec.get('function', '?')}) score={cand.get('ranking_score', '?')}"
+        )
+    if "elapsed_seconds" in report:
+        lines.append(f"  Duration   : {report['elapsed_seconds']}s")
+    return redact_secrets("\n".join(lines) + "\n")
+
+
 def metrics(store: Store) -> Record:
     """Count each workflow once. Retries linked as new runs are separate attempts."""
     from collections import Counter

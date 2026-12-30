@@ -37,7 +37,8 @@ executes the five trusted project fixtures. Only run that script from a trusted 
 
 ## Command reference
 
-Supply global options before the command. --json produces compact JSON and --verbose
+Supply global options before the command. --json produces compact JSON, --compact prints a
+concise human-readable summary for analyze/discover/security-scan, and --verbose
 emits progress to stderr. --config FILE reads explicit operator settings. --home DIR
 overrides the state location. --version and --help work without initializing storage.
 

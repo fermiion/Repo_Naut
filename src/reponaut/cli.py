@@ -18,7 +18,7 @@ from .isolation import probe
 from .lifecycle import validate
 from .management import manage, register, shorthand
 from .repair import contract, propose, ranked
-from .reporting import format_summary, metrics, render
+from .reporting import format_scan, format_summary, metrics, render
 from .reviewer import inspect_patch
 from .runner import verify
 from .store import Record, Store, encode
@@ -33,6 +33,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--verbose", action="store_true", help="emit JSON workflow events to stderr")
     p.add_argument("--home", help="external state directory")
     p.add_argument("--json", action="store_true", help="compact machine-readable report")
+    p.add_argument(
+        "--compact",
+        action="store_true",
+        help="concise human-readable summary for analyze, discover, and security-scan",
+    )
     sub = p.add_subparsers(dest="command")
     register(sub)
     sub.add_parser("metrics", help="summarize audited local workflow outcomes")
@@ -412,6 +417,13 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stdout.write(output)
             return 0
+        if args.compact and args.command in ("analyze", "discover", "security-scan"):
+            formatted = format_scan(output)
+            if hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(formatted.encode())
+            else:
+                sys.stdout.write(formatted)
+            return 1 if output.get("state") in ("BLOCKED", "CANCELLED", "INCONCLUSIVE") else 0
         if args.json:
             print(encode(output).decode())
         else:

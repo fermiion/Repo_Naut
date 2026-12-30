@@ -389,6 +389,19 @@ class GatewayTriageAndCliTests(unittest.TestCase):
 
             buf = io.StringIO()
             with redirect_stdout(buf):
+                self.assertEqual(
+                    main(["--home", str(home), "--compact", "security-scan", str(root)]), 0
+                )
+            self.assertIn("[RNS001]", buf.getvalue())
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(main(["--home", str(home), "--compact", "discover", str(root)]), 0)
+            self.assertIn("RepoNaut discover", buf.getvalue())
+            self.assertIn("[CANDIDATE", buf.getvalue())
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
                 self.assertEqual(main(["--home", str(home), "--json", "storage", "status"]), 0)
             storage = json.loads(buf.getvalue())
             self.assertGreater(storage["audit_events"], 0)
