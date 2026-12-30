@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 (2026-12-30)
+
+- Fixed `RN010` false positive on `break`/`continue` inside loops nested within `finally` blocks
+  (discovered by dogfooding on `pallets/click`).
+- Fixed `RN008` false positive on idiomatic unreachable `yield` / `yield from` statements after
+  `raise`/`return` used to keep a function as a generator.
+- Bumped AST cache prefix to `ast6-` so previously scanned repositories reflect the updated rules.
+- Removed duplicate raw JSON `root_cause` row from Markdown reports.
+- Added `--compact` human-readable summary output for `analyze`, `discover`, and `security-scan`.
+
 ## 1.0.0 (2026-12-30)
 
 First stable release covering the complete local Python repository intelligence, evidence-driven
