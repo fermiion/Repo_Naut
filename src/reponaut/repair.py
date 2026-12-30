@@ -8,6 +8,7 @@ import re
 
 from . import numeric_loops
 from .expressions import FLIP, search
+from .multi_arg import propose_multi, validate_multi_contract
 from .oracle import observations
 from .store import Record, digest, encode
 
@@ -36,6 +37,8 @@ def contract(raw: bytes) -> Record:
     cases = spec["cases"]
     if not isinstance(cases, list) or not 3 <= len(cases) <= 128:
         raise ValueError("Provide 3 to 128 cases")
+    if all(isinstance(p, list) and len(p) == 2 and isinstance(p[0], list) for p in cases):
+        return validate_multi_contract(raw)
     for pair in cases:
         if (
             not isinstance(pair, list)
@@ -54,6 +57,8 @@ def contract(raw: bytes) -> Record:
 
 
 def propose(files: dict[str, bytes], spec: Record) -> tuple[Record, dict[str, bytes] | None]:
+    if spec.get("cases") and isinstance(spec["cases"][0][0], list):
+        return propose_multi(files, spec)
     path, fn = spec["file"], spec["function"]
     if path not in files or "test_reponaut_regression.py" in files:
         raise ValueError("Missing target or regression filename conflict")

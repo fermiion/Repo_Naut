@@ -84,7 +84,19 @@ def inspect_patch(
         raise ValueError("Unexpected changes outside operator")
     module = path[:-3].replace("/", ".")
     assertion = "assertIs" if type(spec["cases"][0][1]) is bool else "assertEqual"
-    expected = f"""import unittest
+    if report.get("family") == "multi_arg":
+        expected = f"""import unittest
+from {module} import {spec["function"]} as predicate
+class MultiArgRegression(unittest.TestCase):
+    def test_contract(self):
+        for args, expected in {spec["cases"]!r}:
+            with self.subTest(args=args):
+                actual = predicate(*args)
+                self.assertIs(type(actual), type(expected))
+                self.{assertion}(actual, expected)
+"""
+    else:
+        expected = f"""import unittest
 from {module} import {spec["function"]} as predicate
 class BoundaryRegression(unittest.TestCase):
     def test_contract(self):
