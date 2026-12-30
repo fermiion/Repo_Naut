@@ -5,6 +5,7 @@ dist/
 build/
 *.egg-info/
 .env*
+!.env.example
 .DS_Store
 .coverage*
 .pytest_cache/
